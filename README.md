@@ -3,7 +3,9 @@
 A modern, multi-tenant **School Management ERP** engineered for Indian K–12 schools using **Next.js (App Router)**, **Supabase (PostgreSQL, Auth, RLS, Storage)**, and **React-PDF**. Designed around a unified, borderless `#016563` design system with role-isolated workspaces for **Front-Office Admins**, **Faculty Teachers**, and **Principals**.
 
 ---
+#### Visit: https://smart-school-office.vercel.app/
 
+---
 ## Table of Contents
 
 1. [Key Features by Portal](#key-features-by-portal)
@@ -303,6 +305,7 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 # Optional: WhatsApp Cloud API (leaves delivery in safe mock/log mode if unset)
 WHATSAPP_API_TOKEN=your-meta-whatsapp-token
 WHATSAPP_PHONE_NUMBER_ID=your-phone-number-id
+NEXT_PUBLIC_APP_URL=smart-school-office.vercel.app
 ```
 
 ### 3. Run Database & Storage Migrations

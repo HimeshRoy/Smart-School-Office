@@ -1,24 +1,92 @@
-import type { Metadata } from 'next';
-import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
-import { Toaster } from 'sonner';
-import './globals.css';
+import type { Metadata, Viewport } from "next";
+import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import { Toaster } from "sonner";
+import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  variable: '--font-sans',
-  display: 'swap',
+  subsets: ["latin"],
+  variable: "--font-sans",
+  display: "swap",
 });
 
 const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  variable: '--font-mono',
-  display: 'swap',
+  subsets: ["latin"],
+  variable: "--font-mono",
+  display: "swap",
 });
 
+const APP_URL =
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+  "http://localhost:3000";
+
+export const viewport: Viewport = {
+  themeColor: "#016563",
+  width: "device-width",
+  initialScale: 1,
+};
+
 export const metadata: Metadata = {
-  title: 'Smart School Office · Operations Suite',
+  metadataBase: new URL(APP_URL),
+  title: {
+    default: "Smart School Office · School Operations & ERP Suite",
+    template: "%s · Smart School Office",
+  },
   description:
-    'Unified school office operations: attendance scanning, fee ledger & receipts, report cards, official circulars, and admission calls.',
+    "Multi-tenant school ERP for Indian K–12 schools: attendance register scanning & 1-tap faculty roll call, fee ledger & dual-copy PDF receipts, exam report cards, transfer certificates, and parent WhatsApp broadcasts.",
+  applicationName: "Smart School Office",
+  keywords: [
+    "School ERP",
+    "School Management System",
+    "Smart School Office",
+    "Student Attendance Management",
+    "School Fee Receipt PDF",
+    "Transfer Certificate Generator",
+    "Report Card Generator",
+    "K-12 School Software India",
+  ],
+  authors: [{ name: "Smart School Office" }],
+  creator: "Smart School Office",
+  publisher: "Smart School Office",
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_IN",
+    url: APP_URL,
+    siteName: "Smart School Office",
+    title: "Smart School Office · Unified School Operations & ERP Suite",
+    description:
+      "Attendance scanning, manual roll call, fee ledger with dual-copy PDF receipts, report cards, official circulars, and transfer certificates in one workspace.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Smart School Office · School Operations & ERP Suite",
+    description:
+      "Unified school ERP for Principals, Front-Office Admins, and Faculty Teachers with instant PDF generation and WhatsApp dispatch.",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+  category: "education",
+};
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Smart School Office",
+  applicationCategory: "EducationalApplication",
+  operatingSystem: "Web",
+  url: APP_URL,
+  description:
+    "Multi-tenant school management ERP covering attendance, fee receipts, exam report cards, academic years, teacher management, circulars, and transfer certificates.",
 };
 
 export default function RootLayout({
@@ -27,15 +95,22 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}>
+    <html
+      lang="en"
+      className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
+    >
       <body className="font-sans antialiased bg-[#EFF3F3] text-[#101A1A] selection:bg-[#016563]/15 selection:text-[#016563]">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        />
         {children}
         <Toaster
           position="top-right"
           richColors
           closeButton
           toastOptions={{
-            className: 'font-sans rounded-xl border border-[#DCE4E4] shadow-lg',
+            className: "font-sans rounded-xl border border-[#DCE4E4] shadow-lg",
           }}
         />
       </body>

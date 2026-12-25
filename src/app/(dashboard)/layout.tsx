@@ -1,6 +1,7 @@
 import { requireAuth } from '@/lib/auth/session';
 import { createClient } from '@/lib/supabase/server';
 import { DashboardShell, type ShellAlerts } from '@/components/DashboardShell';
+import type { Metadata } from 'next';
 
 export default async function DashboardLayout({
   children,
@@ -48,3 +49,7 @@ export default async function DashboardLayout({
     </DashboardShell>
   );
 }
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};
