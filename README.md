@@ -86,11 +86,11 @@ A modern, multi-tenant **School Management ERP** engineered for Indian K–12 sc
 ### 1. Authentication & Role-Based Routing
 ```mermaid
 flowchart LR
-    A[User Login /login] --> B[Supabase Auth Cookie Session]
-    B --> C{requireAuth / requireApiRole}
-    C -->|role = admin| D[/admin Front-Office Portal]
-    C -->|role = faculty| E[/faculty Assigned Class Workspace]
-    C -->|role = principal| F[/principal Executive Command Center]
+    A["User Login (/login)"] --> B["Supabase Auth Cookie Session"]
+    B --> C{"requireAuth / requireApiRole"}
+    C -->|role = admin| D["/admin Front-Office Portal"]
+    C -->|role = faculty| E["/faculty Assigned Class Workspace"]
+    C -->|role = principal| F["/principal Executive Command Center"]
 ```
 
 ### 2. Dual-Channel Attendance Sync
