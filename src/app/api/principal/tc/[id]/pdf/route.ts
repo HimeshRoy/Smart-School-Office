@@ -1,127 +1,94 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { requireApiRole } from "@/lib/auth/api-guard";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { renderReportCardPdfBuffer } from "@/lib/pdf/ReportCardPDF";
+import { renderTransferCertificatePdfBuffer } from "@/lib/pdf/TransferCertificatePDF";
+
+const uuidSchema = z.string().uuid();
 
 export async function GET(
-     _request: Request,
-     context: { params: Promise<{ id: string }> },
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
 ) {
-     const auth = await requireApiRole(["admin", "faculty", "principal"]);
-     if (!auth.ok) return auth.response;
+  const auth = await requireApiRole(["principal", "admin"]);
+  if (!auth.ok) return auth.response;
 
-     const { id } = await context.params;
-     const adminSupabase = createAdminClient();
+  const { id } = await context.params;
+  if (!uuidSchema.safeParse(id).success) {
+    return NextResponse.json(
+      { error: "Invalid Transfer Certificate ID." },
+      { status: 400 },
+    );
+  }
 
-     const { data: mark, error } = await adminSupabase
-          .from("exam_marks")
-          .select(
-               `
-      id, exam_name, subjects_json, attendance_pct, created_at,
-      students!inner (
-        id, admission_no, roll_no, name, class_section, date_of_birth, gender, parent_name
-      )
-    `,
-          )
-          .eq("id", id)
+  const adminSupabase = createAdminClient();
+
+  const { data: tc, error } = await adminSupabase
+    .from("transfer_certificates")
+    .select("*")
+    .eq("id", id)
+    .eq("school_id", auth.school.id)
+    .single();
+
+  if (error || !tc) {
+    return NextResponse.json(
+      { error: "Transfer Certificate not found." },
+      { status: 404 },
+    );
+  }
+
+  const [ayRes, issuerRes] = await Promise.all([
+    adminSupabase
+      .from("academic_years")
+      .select("name")
+      .eq("school_id", auth.school.id)
+      .eq("is_active", true)
+      .limit(1)
+      .single(),
+    tc.issued_by
+      ? adminSupabase
+          .from("users")
+          .select("full_name")
+          .eq("id", tc.issued_by)
           .eq("school_id", auth.school.id)
-          .single();
+          .single()
+      : Promise.resolve({ data: null }),
+  ]);
 
-     if (error || !mark) {
-          return NextResponse.json(
-               { error: "Report card record not found." },
-               { status: 404 },
-          );
-     }
+  const year = new Date().getFullYear();
+  const academicSession =
+    ayRes.data?.name || `${year}-${String(year + 1).slice(-2)}`;
 
-     const student = Array.isArray(mark.students)
-          ? mark.students[0]
-          : mark.students;
+  const pdfBuffer = await renderTransferCertificatePdfBuffer({
+    schoolName: auth.school.name,
+    schoolAddress: auth.school.address || "Main Campus",
+    academicSession,
+    tcNumber: tc.tc_number,
+    issuedDate: new Date(tc.issued_at).toISOString().slice(0, 10),
+    status: tc.status === "Revoked" ? "Revoked" : "Issued",
+    studentName: tc.student_name,
+    rollNo: tc.roll_no,
+    classSection: tc.class_section,
+    parentName: tc.parent_name,
+    admissionNo: tc.admission_no,
+    dateOfBirth: tc.date_of_birth,
+    dateOfLeaving: tc.date_of_leaving,
+    promotionStatus: tc.promotion_status,
+    feeDuesCleared: Boolean(tc.fee_dues_cleared),
+    pendingFeeAtIssue: Number(tc.pending_fee_at_issue || 0),
+    conduct: tc.conduct,
+    reasonForLeaving: tc.reason_for_leaving,
+    remarks: tc.remarks,
+    principalName: issuerRes.data?.full_name || auth.user.full_name,
+  });
 
-     if (
-          auth.user.role === "faculty" &&
-          auth.user.assigned_class &&
-          student.class_section !== auth.user.assigned_class
-     ) {
-          return NextResponse.json({ error: "Forbidden." }, { status: 403 });
-     }
+  const safeFile = tc.tc_number.replace(/[^a-zA-Z0-9_-]+/g, "_");
 
-     // Pull active session, class metadata, class teacher & principal names in parallel
-     const [ayRes, classRes, teacherFallbackRes, principalRes] = await Promise.all(
-          [
-               adminSupabase
-                    .from("academic_years")
-                    .select("name")
-                    .eq("school_id", auth.school.id)
-                    .eq("is_active", true)
-                    .limit(1)
-                    .single(),
-               adminSupabase
-                    .from("school_classes")
-                    .select("grade, section, class_teacher_id")
-                    .eq("school_id", auth.school.id)
-                    .eq("class_section", student.class_section)
-                    .limit(1)
-                    .single(),
-               adminSupabase
-                    .from("users")
-                    .select("full_name")
-                    .eq("school_id", auth.school.id)
-                    .eq("role", "faculty")
-                    .eq("assigned_class", student.class_section)
-                    .limit(1)
-                    .single(),
-               adminSupabase
-                    .from("users")
-                    .select("full_name")
-                    .eq("school_id", auth.school.id)
-                    .eq("role", "principal")
-                    .limit(1)
-                    .single(),
-          ],
-     );
-
-     let classTeacherName = teacherFallbackRes.data?.full_name || null;
-     if (classRes.data?.class_teacher_id) {
-          const { data: linkedTeacher } = await adminSupabase
-               .from("users")
-               .select("full_name")
-               .eq("id", classRes.data.class_teacher_id)
-               .single();
-          if (linkedTeacher?.full_name) {
-               classTeacherName = linkedTeacher.full_name;
-          }
-     }
-
-     const pdfBuffer = await renderReportCardPdfBuffer({
-          schoolName: auth.school.name,
-          schoolAddress: auth.school.address || "Main Campus",
-          examName: mark.exam_name,
-          generatedDate: new Date().toISOString().slice(0, 10),
-          studentName: student.name,
-          rollNo: student.roll_no,
-          classSection: student.class_section,
-          grade: classRes.data?.grade ?? null,
-          section: classRes.data?.section ?? null,
-          session: ayRes.data?.name ?? null,
-          admissionNo: student.admission_no ?? null,
-          dateOfBirth: student.date_of_birth ?? null,
-          gender: student.gender ?? null,
-          parentName: student.parent_name,
-          subjects: (mark.subjects_json as Record<string, number>) ?? {},
-          attendancePct: mark.attendance_pct ?? null,
-          classTeacherName,
-          principalName: principalRes.data?.full_name ?? null,
-     });
-
-     const safeExam = mark.exam_name.replace(/[^a-zA-Z0-9_-]+/g, "_");
-     const safeStudent = student.name.replace(/[^a-zA-Z0-9_-]+/g, "_");
-
-     return new NextResponse(new Uint8Array(pdfBuffer), {
-          headers: {
-               "Content-Type": "application/pdf",
-               "Content-Disposition": `attachment; filename="ReportCard_${safeExam}_${safeStudent}.pdf"`,
-               "Cache-Control": "private, no-store",
-          },
-     });
+  return new NextResponse(new Uint8Array(pdfBuffer), {
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="TransferCertificate_${safeFile}.pdf"`,
+      "Cache-Control": "private, no-store",
+    },
+  });
 }

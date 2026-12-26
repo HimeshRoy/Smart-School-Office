@@ -1,15 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireApiRole } from '@/lib/auth/api-guard';
-import { sanitizeCell } from '@/lib/security/sanitize';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { detectAttachmentMime, sanitizeCell } from '@/lib/security/sanitize';
+import { enforceRateLimit } from '@/lib/security/rate-limit';
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB
-const ALLOWED_MIME_TYPES = new Set([
-     'application/pdf',
-     'image/jpeg',
-     'image/png',
-     'image/webp',
-]);
 
 const createCircularSchema = z.object({
      title: z.string().min(3, 'Title must be at least 3 characters.').max(140),
@@ -41,10 +37,14 @@ export async function GET() {
           .eq('school_id', auth.school.id)
           .order('created_at', { ascending: false });
 
-     if (auth.user.role === 'faculty' && auth.user.assigned_class) {
-          query = query.or(
-               `created_by.eq.${auth.user.id},target_group.eq.ALL,target_group.eq.${auth.user.assigned_class}`
-          );
+     if (auth.user.role === 'faculty') {
+          if (!auth.user.assigned_class) {
+               query = query.or(`created_by.eq.${auth.user.id},target_group.eq.ALL`);
+          } else {
+               query = query.or(
+                    `created_by.eq.${auth.user.id},target_group.eq.ALL,target_group.eq.${auth.user.assigned_class}`
+               );
+          }
      }
 
      const { data, error } = await query;
@@ -58,6 +58,21 @@ export async function GET() {
 export async function POST(request: Request) {
      const auth = await requireApiRole(['admin', 'faculty']);
      if (!auth.ok) return auth.response;
+
+     const limited = enforceRateLimit(request, {
+          keyPrefix: 'circular-create',
+          identifier: auth.user.id,
+          limit: 20,
+          windowMs: 60_000,
+     });
+     if (limited) return limited;
+
+     if (auth.user.role === 'faculty' && !auth.user.assigned_class) {
+          return NextResponse.json(
+               { error: 'No class is assigned to your faculty account.' },
+               { status: 403 }
+          );
+     }
 
      const contentType = request.headers.get('content-type') || '';
      let title = '';
@@ -79,7 +94,10 @@ export async function POST(request: Request) {
           try {
                body = await request.json();
           } catch {
-               return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+               return NextResponse.json(
+                    { error: 'Invalid request payload' },
+                    { status: 400 }
+               );
           }
           title = String(body.title ?? '');
           targetGroup = String(body.target_group ?? '');
@@ -99,10 +117,10 @@ export async function POST(request: Request) {
           );
      }
 
-     // Faculty can only draft circulars for their own assigned class
+     // Faculty can strictly draft circulars only for their own assigned class
      const finalTarget =
-          auth.user.role === 'faculty' && auth.user.assigned_class
-               ? auth.user.assigned_class.toUpperCase()
+          auth.user.role === 'faculty'
+               ? auth.user.assigned_class!.toUpperCase()
                : parsed.data.target_group;
 
      let attachmentPath: string | null = null;
@@ -114,29 +132,35 @@ export async function POST(request: Request) {
                     { status: 400 }
                );
           }
-          if (!ALLOWED_MIME_TYPES.has(attachmentFile.type)) {
+
+          const buffer = Buffer.from(await attachmentFile.arrayBuffer());
+          const detectedMime = detectAttachmentMime(buffer);
+          if (!detectedMime) {
                return NextResponse.json(
-                    { error: 'Only PDF, JPG, PNG, or WebP attachments are allowed.' },
+                    {
+                         error:
+                              'Unsupported or spoofed file. Upload a valid PDF, JPG, PNG, or WebP attachment.',
+                    },
                     { status: 400 }
                );
           }
 
           const ext =
-               attachmentFile.type === 'application/pdf'
+               detectedMime === 'application/pdf'
                     ? 'pdf'
-                    : attachmentFile.type === 'image/png'
+                    : detectedMime === 'image/png'
                          ? 'png'
-                         : attachmentFile.type === 'image/webp'
+                         : detectedMime === 'image/webp'
                               ? 'webp'
                               : 'jpg';
 
-          const buffer = Buffer.from(await attachmentFile.arrayBuffer());
           attachmentPath = `${auth.school.id}/circulars/${Date.now()}.${ext}`;
+          const adminSupabase = createAdminClient();
 
-          const { error: uploadErr } = await auth.supabase.storage
+          const { error: uploadErr } = await adminSupabase.storage
                .from('school-files')
                .upload(attachmentPath, buffer, {
-                    contentType: attachmentFile.type,
+                    contentType: detectedMime,
                     upsert: false,
                });
 

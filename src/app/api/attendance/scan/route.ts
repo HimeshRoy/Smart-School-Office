@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
 import { requireApiRole } from '@/lib/auth/api-guard';
-import { detectImageMime } from '@/lib/security/sanitize';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { detectImageMime, sanitizeCell } from '@/lib/security/sanitize';
 import { enforceRateLimit } from '@/lib/security/rate-limit';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 const aiOutputSchema = z.object({
      absent_roll_numbers: z.array(z.string()),
@@ -24,23 +26,38 @@ export async function POST(request: Request) {
      });
      if (limited) return limited;
 
-     const formData = await request.formData();
-     const file = formData.get('photo');
-     const classSection = String(formData.get('class_section') ?? '').trim().toUpperCase();
-     const date =
-          String(formData.get('date') ?? '').trim() ||
-          new Date().toISOString().slice(0, 10);
-
-     if (!(file instanceof File) || !classSection) {
+     let formData: FormData;
+     try {
+          formData = await request.formData();
+     } catch {
           return NextResponse.json(
-               { error: 'Register photo and class section are required.' },
+               { error: 'Invalid multipart form payload.' },
                { status: 400 }
           );
      }
 
-     if (file.size > MAX_IMAGE_BYTES) {
+     const file = formData.get('photo');
+     const classSection = sanitizeCell(formData.get('class_section')).toUpperCase();
+     const rawDate = String(formData.get('date') ?? '').trim();
+     const date = rawDate || new Date().toISOString().slice(0, 10);
+
+     if (!(file instanceof File) || !classSection || classSection.length > 20) {
           return NextResponse.json(
-               { error: 'Image must be 5 MB or smaller.' },
+               { error: 'Register photo and valid class section are required.' },
+               { status: 400 }
+          );
+     }
+
+     if (!DATE_REGEX.test(date)) {
+          return NextResponse.json(
+               { error: 'Invalid date format. Expected YYYY-MM-DD.' },
+               { status: 400 }
+          );
+     }
+
+     if (file.size === 0 || file.size > MAX_IMAGE_BYTES) {
+          return NextResponse.json(
+               { error: 'Image must be between 1 byte and 5 MB.' },
                { status: 400 }
           );
      }
@@ -49,31 +66,51 @@ export async function POST(request: Request) {
      const detectedMime = detectImageMime(buffer);
      if (!detectedMime) {
           return NextResponse.json(
-               { error: 'Unsupported file format. Upload a valid JPEG, PNG, or WebP photo.' },
+               {
+                    error:
+                         'Unsupported file format. Upload a valid JPEG, PNG, or WebP photo.',
+               },
                { status: 400 }
           );
      }
 
-     // 1. Fetch official class roll list from Supabase
-     const { data: students, error: studentsErr } = await auth.supabase
+     const adminSupabase = createAdminClient();
+
+     // 1. Fetch official class roll list scoped to this school
+     const { data: rawStudents, error: studentsErr } = await adminSupabase
           .from('students')
           .select('id, roll_no, name, parent_name, parent_whatsapp')
           .eq('school_id', auth.school.id)
-          .eq('class_section', classSection)
-          .order('roll_no', { ascending: true });
+          .eq('class_section', classSection);
 
-     if (studentsErr || !students || students.length === 0) {
+     if (studentsErr) {
+          return NextResponse.json({ error: studentsErr.message }, { status: 500 });
+     }
+
+     if (!rawStudents || rawStudents.length === 0) {
           return NextResponse.json(
-               { error: `No students found for Class ${classSection}. Add students first.` },
+               {
+                    error: `No students found for Class ${classSection}. Add students first.`,
+               },
                { status: 404 }
           );
      }
 
-     // 2. Upload register photo to private Supabase Storage bucket
-     const ext = detectedMime === 'image/png' ? 'png' : detectedMime === 'image/webp' ? 'webp' : 'jpg';
-     const storagePath = `${auth.school.id}/registers/${date}_${classSection}_${Date.now()}.${ext}`;
+     const students = [...rawStudents].sort((a, b) =>
+          a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+     );
 
-     const { error: uploadErr } = await auth.supabase.storage
+     // 2. Upload register photo to private Supabase Storage bucket
+     const ext =
+          detectedMime === 'image/png'
+               ? 'png'
+               : detectedMime === 'image/webp'
+                    ? 'webp'
+                    : 'jpg';
+     const safeClassSlug = classSection.replace(/[^A-Z0-9_-]+/g, '_');
+     const storagePath = `${auth.school.id}/registers/${date}_${safeClassSlug}_${Date.now()}.${ext}`;
+
+     const { error: uploadErr } = await adminSupabase.storage
           .from('school-files')
           .upload(storagePath, buffer, {
                contentType: detectedMime,
@@ -88,7 +125,7 @@ export async function POST(request: Request) {
      }
 
      // Create short-lived signed URL (15 minutes) for clerk preview
-     const { data: signed } = await auth.supabase.storage
+     const { data: signed } = await adminSupabase.storage
           .from('school-files')
           .createSignedUrl(storagePath, 900);
 
@@ -151,7 +188,9 @@ export async function POST(request: Request) {
                                    .filter((r) => validRolls.has(r))
                          )
                     );
-                    notes = validated.data.confidence_notes || 'Vision AI extraction complete. Verify before confirming.';
+                    notes =
+                         validated.data.confidence_notes ||
+                         'Vision AI extraction complete. Verify before confirming.';
                     aiMode = 'gemini';
                }
           } catch (err) {

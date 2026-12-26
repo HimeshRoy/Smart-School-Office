@@ -4,11 +4,20 @@ import {
   CircularsManager,
   type CircularRow,
 } from "@/components/circulars/CircularsManager";
+import { UnassignedClassNotice } from "@/components/faculty/UnassignedClassNotice";
 
 export default async function FacultyCircularsPage() {
   const { user, school } = await requireAuth(["faculty"]);
   const supabase = await createClient();
-  const assignedClass = user.assigned_class || "7A";
+  const assignedClass = user.assigned_class?.trim();
+  if (!assignedClass) {
+    return (
+      <UnassignedClassNotice
+        teacherName={user.full_name}
+        schoolName={school.name}
+      />
+    );
+  }
 
   const { data } = await supabase
     .from("circulars")

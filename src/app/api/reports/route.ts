@@ -40,7 +40,10 @@ export async function GET(request: Request) {
           query = query.eq('exam_name', examName);
      }
 
-     if (auth.user.role === 'faculty' && auth.user.assigned_class) {
+     if (auth.user.role === 'faculty') {
+          if (!auth.user.assigned_class) {
+               return NextResponse.json({ marks: [] });
+          }
           query = query.eq('students.class_section', auth.user.assigned_class);
      } else if (classSection && classSection !== 'ALL') {
           query = query.eq('students.class_section', classSection);

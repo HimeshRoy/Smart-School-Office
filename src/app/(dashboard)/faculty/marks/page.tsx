@@ -5,12 +5,20 @@ import {
   type ExamMarkRow,
   type ReportStudentLite,
 } from "@/components/reports/ReportCardsManager";
+import { UnassignedClassNotice } from "@/components/faculty/UnassignedClassNotice";
 
 export default async function FacultyMarksPage() {
   const { user, school } = await requireAuth(["faculty"]);
   const supabase = await createClient();
-  const assignedClass = user.assigned_class || "7A";
-
+  const assignedClass = user.assigned_class?.trim();
+  if (!assignedClass) {
+    return (
+      <UnassignedClassNotice
+        teacherName={user.full_name}
+        schoolName={school.name}
+      />
+    );
+  }
   const [marksRes, studentsRes] = await Promise.all([
     supabase
       .from("exam_marks")

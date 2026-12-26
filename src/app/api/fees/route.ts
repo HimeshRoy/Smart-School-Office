@@ -81,10 +81,29 @@ export async function POST(request: Request) {
 
      if (mode === 'single') {
           if (!student_id) {
-               return NextResponse.json({ error: 'student_id is required.' }, { status: 400 });
+               return NextResponse.json(
+                    { error: 'student_id is required.' },
+                    { status: 400 }
+               );
           }
-          targetStudentIds = [student_id];
+
+          const { data: ownedStudent, error: ownErr } = await auth.supabase
+               .from('students')
+               .select('id')
+               .eq('id', student_id)
+               .eq('school_id', auth.school.id)
+               .single();
+
+          if (ownErr || !ownedStudent) {
+               return NextResponse.json(
+                    { error: 'Student not found in your school.' },
+                    { status: 404 }
+               );
+          }
+
+          targetStudentIds = [ownedStudent.id];
      } else {
+
           let query = auth.supabase
                .from('students')
                .select('id')

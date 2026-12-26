@@ -54,9 +54,13 @@ export async function GET() {
     .select('*')
     .eq('school_id', auth.school.id);
 
-  if (auth.user.role === 'faculty' && auth.user.assigned_class) {
+  if (auth.user.role === 'faculty') {
+    if (!auth.user.assigned_class) {
+      return NextResponse.json({ students: [] });
+    }
     query = query.eq('class_section', auth.user.assigned_class);
   }
+
 
   const { data, error } = await query;
   if (error) {
@@ -138,9 +142,9 @@ export async function POST(request: Request) {
     const cleanAdm = item.admission_no?.trim()
       ? sanitizeCell(item.admission_no).toUpperCase()
       : (() => {
-          maxSeq += 1;
-          return `ADM-${yearTag}-${String(maxSeq).padStart(4, '0')}`;
-        })();
+        maxSeq += 1;
+        return `ADM-${yearTag}-${String(maxSeq).padStart(4, '0')}`;
+      })();
 
     return {
       school_id: auth.school.id,
@@ -170,8 +174,8 @@ export async function POST(request: Request) {
     const msg = error.message.toLowerCase().includes('admission_no')
       ? 'A student with this Admission Number already exists.'
       : error.message.toLowerCase().includes('unique')
-      ? 'Duplicate Roll Number or Admission Number found in this class.'
-      : error.message;
+        ? 'Duplicate Roll Number or Admission Number found in this class.'
+        : error.message;
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 

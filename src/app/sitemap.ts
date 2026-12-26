@@ -1,23 +1,15 @@
 import type { MetadataRoute } from 'next';
-
-const APP_URL =
-  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
-  'http://localhost:3000';
+import { resolveAppUrl } from '@/lib/seo/app-url';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const now = new Date();
+  const appUrl = resolveAppUrl();
+
   return [
     {
-      url: APP_URL,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 1,
-    },
-    {
-      url: `${APP_URL}/login`,
-      lastModified: now,
+      url: `${appUrl}/login`,
+      lastModified: new Date(),
       changeFrequency: 'monthly',
-      priority: 0.7,
+      priority: 1,
     },
   ];
 }

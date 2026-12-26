@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import { Toaster } from "sonner";
+import { resolveAppUrl } from "@/lib/seo/app-url";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -14,16 +15,6 @@ const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
   display: "swap",
 });
-
-function resolveAppUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "") ||
-    "http://localhost:3000";
-
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  return withScheme.replace(/\/+$/, "");
-}
 
 const APP_URL = resolveAppUrl();
 
@@ -110,7 +101,9 @@ export default function RootLayout({
       <body className="font-sans antialiased bg-[#EFF3F3] text-[#101A1A] selection:bg-[#016563]/15 selection:text-[#016563]">
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+          }}
         />
         {children}
         <Toaster

@@ -41,18 +41,23 @@ export async function POST(request: Request) {
      const classSection = sanitizeCell(parsed.data.class_section).toUpperCase();
 
      // Enforce Faculty can only upload marks for their own assigned class
-     if (
-          auth.user.role === 'faculty' &&
-          auth.user.assigned_class &&
-          auth.user.assigned_class.toUpperCase() !== classSection
-     ) {
-          return NextResponse.json(
-               {
-                    error: `You are only authorized to upload marks for Class ${auth.user.assigned_class}.`,
-               },
-               { status: 403 }
-          );
+     if (auth.user.role === 'faculty') {
+          if (!auth.user.assigned_class) {
+               return NextResponse.json(
+                    { error: 'No class is assigned to your faculty account.' },
+                    { status: 403 }
+               );
+          }
+          if (auth.user.assigned_class.toUpperCase() !== classSection) {
+               return NextResponse.json(
+                    {
+                         error: `You are only authorized to upload marks for Class ${auth.user.assigned_class}.`,
+                    },
+                    { status: 403 }
+               );
+          }
      }
+
 
      // 1. Fetch class roster to validate roll numbers
      const { data: students, error: stuErr } = await auth.supabase

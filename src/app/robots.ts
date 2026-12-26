@@ -1,15 +1,14 @@
 import type { MetadataRoute } from 'next';
-
-const APP_URL =
-     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
-     'http://localhost:3000';
+import { resolveAppUrl } from '@/lib/seo/app-url';
 
 export default function robots(): MetadataRoute.Robots {
+     const appUrl = resolveAppUrl();
+
      return {
           rules: [
                {
                     userAgent: '*',
-                    allow: ['/', '/login'],
+                    allow: ['/', '/login', '/opengraph-image'],
                     disallow: ['/admin/', '/faculty/', '/principal/', '/api/'],
                },
                {
@@ -25,6 +24,6 @@ export default function robots(): MetadataRoute.Robots {
                     disallow: '/',
                },
           ],
-          sitemap: `${APP_URL}/sitemap.xml`,
+          sitemap: `${appUrl}/sitemap.xml`,
      };
 }

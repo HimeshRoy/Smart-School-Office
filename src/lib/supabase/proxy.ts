@@ -1,6 +1,14 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+const PUBLIC_EXACT_ROUTES = new Set([
+     '/robots.txt',
+     '/sitemap.xml',
+     '/manifest.webmanifest',
+     '/opengraph-image',
+     '/twitter-image',
+]);
+
 export async function updateSession(request: NextRequest) {
      let supabaseResponse = NextResponse.next({ request });
 
@@ -35,12 +43,21 @@ export async function updateSession(request: NextRequest) {
      } = await supabase.auth.getUser();
 
      const pathname = request.nextUrl.pathname;
-     const isPublicRoute =
-          pathname.startsWith('/login') ||
+     const isPublicApi =
           pathname.startsWith('/api/webhooks') ||
           pathname.startsWith('/api/fees/cron');
 
+     const isPublicRoute =
+          pathname.startsWith('/login') ||
+          PUBLIC_EXACT_ROUTES.has(pathname) ||
+          pathname.startsWith('/opengraph-image') ||
+          pathname.startsWith('/twitter-image') ||
+          isPublicApi;
+
      if (!user && !isPublicRoute) {
+          if (pathname.startsWith('/api/')) {
+               return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+          }
           const url = request.nextUrl.clone();
           url.pathname = '/login';
           return NextResponse.redirect(url);

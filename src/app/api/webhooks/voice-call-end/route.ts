@@ -2,55 +2,96 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { verifySharedSecret } from '@/lib/security/webhooks';
+import { enforceRateLimit } from '@/lib/security/rate-limit';
 import { normalizeWhatsAppNumber, sanitizeCell } from '@/lib/security/sanitize';
 import { sendWhatsAppTemplate } from '@/lib/whatsapp/client';
 
-const voiceWebhookSchema = z.object({
-     school_id: z.string().uuid().optional(),
-     voice_agent_id: z.string().optional(),
-     parent_name: z.string().max(120).optional(),
-     parent_phone: z.string().min(10).max(20),
-     grade_interested: z.string().min(1).max(40).default('General Enquiry'),
-     call_recording_url: z.string().url().optional().nullable(),
-     transcript: z.string().max(10000).optional().nullable(),
-     visit_date: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
-          .optional()
-          .nullable(),
-});
+const voiceWebhookSchema = z
+     .object({
+          school_id: z.string().uuid().optional(),
+          voice_agent_id: z.string().trim().min(1).max(120).optional(),
+          parent_name: z.string().trim().max(120).optional(),
+          parent_phone: z.string().trim().min(10).max(20),
+          grade_interested: z.string().trim().min(1).max(40).default('General Enquiry'),
+          call_recording_url: z
+               .string()
+               .trim()
+               .url()
+               .refine((url) => /^https?:\/\//i.test(url), 'Recording URL must use http or https.')
+               .optional()
+               .nullable(),
+          transcript: z.string().max(10000).optional().nullable(),
+          visit_date: z
+               .string()
+               .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid visit_date format (YYYY-MM-DD).')
+               .optional()
+               .nullable(),
+     })
+     .refine(
+          (data) => Boolean(data.school_id || data.voice_agent_id),
+          { message: 'Either school_id or voice_agent_id is required.' }
+     );
 
 export async function POST(request: Request) {
+     const limited = enforceRateLimit(request, {
+          keyPrefix: 'voice-webhook',
+          limit: 60,
+          windowMs: 60_000,
+     });
+     if (limited) return limited;
+
      const secretHeader =
           request.headers.get('x-webhook-secret') ||
           request.headers.get('authorization');
 
      if (!verifySharedSecret(secretHeader, process.env.VOICE_WEBHOOK_SECRET)) {
-          return NextResponse.json({ error: 'Unauthorized voice webhook' }, { status: 401 });
+          return NextResponse.json(
+               { error: 'Unauthorized voice webhook' },
+               { status: 401 }
+          );
      }
 
-     let raw: Record<string, unknown>;
+     let parsedJson: unknown;
      try {
-          raw = await request.json();
+          parsedJson = await request.json();
      } catch {
           return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
      }
 
+     if (
+          typeof parsedJson !== 'object' ||
+          parsedJson === null ||
+          Array.isArray(parsedJson)
+     ) {
+          return NextResponse.json({ error: 'JSON object payload required' }, { status: 400 });
+     }
+
+     const raw = parsedJson as Record<string, unknown>;
+
      // Normalize flat payload or Vapi/Retell nested call object
-     const callObj = (raw.call as Record<string, unknown> | undefined) ?? raw;
+     const callObj =
+          typeof raw.call === 'object' && raw.call !== null && !Array.isArray(raw.call)
+               ? (raw.call as Record<string, unknown>)
+               : raw;
+     const analysis =
+          typeof callObj.analysis === 'object' && callObj.analysis !== null
+               ? (callObj.analysis as Record<string, unknown>)
+               : undefined;
+     const customer =
+          typeof callObj.customer === 'object' && callObj.customer !== null
+               ? (callObj.customer as Record<string, unknown>)
+               : undefined;
+
      const extracted = {
-          school_id: raw.school_id,
-          voice_agent_id: raw.voice_agent_id || callObj.assistantId || callObj.agent_id,
-          parent_name: raw.parent_name || (callObj.analysis as Record<string, unknown>)?.parent_name,
-          parent_phone:
-               raw.parent_phone ||
-               (callObj.customer as Record<string, unknown>)?.number ||
-               callObj.from_number,
+          school_id: raw.school_id || undefined,
+          voice_agent_id:
+               raw.voice_agent_id || callObj.assistantId || callObj.agent_id || undefined,
+          parent_name: raw.parent_name || analysis?.parent_name || undefined,
+          parent_phone: raw.parent_phone || customer?.number || callObj.from_number,
           grade_interested:
-               raw.grade_interested ||
-               (callObj.analysis as Record<string, unknown>)?.grade_interested ||
-               'General Enquiry',
-          call_recording_url: raw.call_recording_url || callObj.recordingUrl || callObj.recording_url || null,
+               raw.grade_interested || analysis?.grade_interested || 'General Enquiry',
+          call_recording_url:
+               raw.call_recording_url || callObj.recordingUrl || callObj.recording_url || null,
           transcript: raw.transcript || callObj.transcript || null,
           visit_date: raw.visit_date || null,
      };
@@ -63,9 +104,17 @@ export async function POST(request: Request) {
           );
      }
 
+     const normalizedPhone = normalizeWhatsAppNumber(parsed.data.parent_phone);
+     if (normalizedPhone.length < 10 || normalizedPhone.length > 15) {
+          return NextResponse.json(
+               { error: 'Invalid parent_phone number.' },
+               { status: 400 }
+          );
+     }
+
      const adminSupabase = createAdminClient();
 
-     // Resolve school by school_id, voice_agent_id, or fallback to primary school
+     // Strictly resolve target school by school_id or voice_agent_id (never fall back to an arbitrary school)
      let schoolQuery = adminSupabase.from('schools').select('*').limit(1);
      if (parsed.data.school_id) {
           schoolQuery = schoolQuery.eq('id', parsed.data.school_id);
@@ -76,10 +125,12 @@ export async function POST(request: Request) {
      const { data: schools, error: schoolErr } = await schoolQuery;
      const school = schools?.[0];
      if (schoolErr || !school) {
-          return NextResponse.json({ error: 'Target school not found' }, { status: 404 });
+          return NextResponse.json(
+               { error: 'Target school not found' },
+               { status: 404 }
+          );
      }
 
-     const normalizedPhone = normalizeWhatsAppNumber(parsed.data.parent_phone);
      const status = parsed.data.visit_date ? 'Visit Booked' : 'New';
 
      const { data: lead, error: insertErr } = await adminSupabase
@@ -125,7 +176,8 @@ export async function POST(request: Request) {
           await adminSupabase
                .from('admission_leads')
                .update({ wa_brochure_sent: true })
-               .eq('id', lead.id);
+               .eq('id', lead.id)
+               .eq('school_id', school.id);
      }
 
      return NextResponse.json({

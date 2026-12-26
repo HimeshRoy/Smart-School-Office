@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireApiRole } from '@/lib/auth/api-guard';
-import { sanitizeCell } from '@/lib/security/sanitize';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { isValidUuid, sanitizeCell } from '@/lib/security/sanitize';
 import { renderReceiptPdfBuffer } from '@/lib/pdf/ReceiptPDF';
 
 const editFeeSchema = z.object({
@@ -19,6 +20,9 @@ export async function PATCH(
      if (!auth.ok) return auth.response;
 
      const { id } = await context.params;
+     if (!isValidUuid(id)) {
+          return NextResponse.json({ error: 'Invalid fee record ID.' }, { status: 400 });
+     }
 
      let body: unknown;
      try {
@@ -47,30 +51,43 @@ export async function PATCH(
           );
      }
 
-     const { data: existing, error: fetchErr } = await auth.supabase
-          .from('fee_ledger')
-          .select(
-               `
-      id,
-      receipt_no,
-      paid_at,
-      students!inner (
-        roll_no,
-        name,
-        class_section,
-        parent_name,
-        parent_whatsapp
-      )
-    `
-          )
-          .eq('id', id)
-          .eq('school_id', auth.school.id)
-          .single();
+     const adminSupabase = createAdminClient();
 
-     if (fetchErr || !existing) {
+     const [feeRes, ayRes] = await Promise.all([
+          adminSupabase
+               .from('fee_ledger')
+               .select(
+                    `
+        id,
+        receipt_no,
+        paid_at,
+        students!inner (
+          admission_no,
+          roll_no,
+          name,
+          class_section,
+          parent_name,
+          parent_whatsapp
+        )
+      `
+               )
+               .eq('id', id)
+               .eq('school_id', auth.school.id)
+               .single(),
+          adminSupabase
+               .from('academic_years')
+               .select('name')
+               .eq('school_id', auth.school.id)
+               .eq('is_active', true)
+               .limit(1)
+               .maybeSingle(),
+     ]);
+
+     if (feeRes.error || !feeRes.data) {
           return NextResponse.json({ error: 'Fee record not found.' }, { status: 404 });
      }
 
+     const existing = feeRes.data;
      const today = new Date().toISOString().slice(0, 10);
      const status =
           paidAmount >= totalDue
@@ -101,6 +118,7 @@ export async function PATCH(
                schoolName: auth.school.name,
                schoolAddress: auth.school.address || 'Main Campus',
                studentName: student.name,
+               admissionNo: student.admission_no ?? null,
                rollNo: student.roll_no,
                classSection: student.class_section,
                parentName: student.parent_name,
@@ -109,15 +127,23 @@ export async function PATCH(
                totalDue,
                paidAmount,
                dueDate,
+               session: ayRes.data?.name ?? undefined,
           });
 
-          const storagePath = `${auth.school.id}/receipts/${receiptNo}.pdf`;
-          await auth.supabase.storage
+          const storagePath = `${auth.school.id}/receipts/${receiptNo}_${Date.now()}.pdf`;
+          const { error: uploadErr } = await adminSupabase.storage
                .from('school-files')
                .upload(storagePath, pdfBuffer, {
                     contentType: 'application/pdf',
                     upsert: true,
                });
+
+          if (uploadErr) {
+               return NextResponse.json(
+                    { error: `Failed to store receipt PDF: ${uploadErr.message}` },
+                    { status: 500 }
+               );
+          }
 
           receiptPdfUrl = storagePath;
      } else {
@@ -126,7 +152,7 @@ export async function PATCH(
           receiptPdfUrl = null;
      }
 
-     const { error: updateErr } = await auth.supabase
+     const { error: updateErr } = await adminSupabase
           .from('fee_ledger')
           .update({
                term_name: cleanTerm,
@@ -156,8 +182,12 @@ export async function DELETE(
      if (!auth.ok) return auth.response;
 
      const { id } = await context.params;
+     if (!isValidUuid(id)) {
+          return NextResponse.json({ error: 'Invalid fee record ID.' }, { status: 400 });
+     }
 
-     const { error } = await auth.supabase
+     const adminSupabase = createAdminClient();
+     const { error } = await adminSupabase
           .from('fee_ledger')
           .delete()
           .eq('id', id)

@@ -297,15 +297,27 @@ src/
 Create a `.env.local` file in the project root (ensure `.env.local` is listed in `.gitignore`):
 
 ```env
+## App Canonical URL (required for SEO sitemap, robots.txt & Open Graph cards)
+NEXT_PUBLIC_APP_URL=https://your-domain.vercel.app
+
 # Supabase Configuration
 NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-or-publishable-key
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-supabase-publishable-or-anon-key
+SUPABASE_SECRET_KEY=your-supabase-secret-or-service-role-key
 
-# Optional: WhatsApp Cloud API (leaves delivery in safe mock/log mode if unset)
-WHATSAPP_API_TOKEN=your-meta-whatsapp-token
-WHATSAPP_PHONE_NUMBER_ID=your-phone-number-id
-NEXT_PUBLIC_APP_URL=smart-school-office.vercel.app
+# Optional: Gemini Vision AI (Attendance Register Photo Scanner)
+GEMINI_API_KEY=your-gemini-api-key
+
+# Optional: Meta WhatsApp Cloud API (runs in sandbox log mode if unset)
+META_WA_ACCESS_TOKEN=your-meta-whatsapp-access-token
+META_WA_PHONE_NUMBER_ID=your-meta-phone-number-id
+META_WA_VERIFY_TOKEN=your-webhook-verify-token
+META_APP_SECRET=your-meta-app-secret
+
+# Webhook & Scheduled Cron Secrets (use strong random strings in production)
+VOICE_WEBHOOK_SECRET=your-voice-ai-webhook-secret
+CRON_SECRET=your-vercel-cron-secret
+
 ```
 
 ### 3. Run Database & Storage Migrations
