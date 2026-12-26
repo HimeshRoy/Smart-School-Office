@@ -107,7 +107,7 @@ export function ReportCardsManager({
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   // Manual single-student entry state
-  const [manualRollNo, setManualRollNo] = useState("");
+    const [selectedManualRollNo, setManualRollNo] = useState("");
   const [manualSubjects, setManualSubjects] = useState<Record<string, string>>(
     () => Object.fromEntries(DEFAULT_SUBJECTS.map((subj) => [subj, ""])),
   );
@@ -129,16 +129,11 @@ export function ReportCardsManager({
     [students, uploadClass],
   );
 
-  useEffect(() => {
-    if (
-      classStudents.length > 0 &&
-      !classStudents.some((s) => s.roll_no === manualRollNo)
-    ) {
-      setManualRollNo(classStudents[0].roll_no);
-    } else if (classStudents.length === 0) {
-      setManualRollNo("");
-    }
-  }, [classStudents, manualRollNo]);
+    const manualRollNo = classStudents.some(
+    (s) => s.roll_no === selectedManualRollNo,
+  )
+    ? selectedManualRollNo
+    : (classStudents[0]?.roll_no ?? "");
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

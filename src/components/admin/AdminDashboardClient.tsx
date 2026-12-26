@@ -1,7 +1,7 @@
-'use client';
+"use client";
 
-import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   Bar,
   BarChart,
@@ -13,7 +13,7 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-} from 'recharts';
+} from "recharts";
 import {
   ArrowRight,
   BellRing,
@@ -29,8 +29,8 @@ import {
   PhoneCall,
   Sparkles,
   Users,
-} from 'lucide-react';
-import { toast } from 'sonner';
+} from "lucide-react";
+import { toast } from "sonner";
 
 export interface AdminDashboardProps {
   userName: string;
@@ -75,18 +75,18 @@ export interface AdminDashboardProps {
   calendarEvents: {
     date: string; // YYYY-MM-DD
     title: string;
-    type: 'visit' | 'fee';
+    type: "visit" | "fee";
   }[];
 }
 
 function formatInr(amount: number) {
-  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+  return `₹${Math.round(amount).toLocaleString("en-IN")}`;
 }
 
 function toLocalIsoDate(d: Date) {
   const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -109,7 +109,7 @@ function MiniSparkline({ color, points }: { color: string; points: string }) {
   );
 }
 
-const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 export function AdminDashboardClient({
   userName,
@@ -121,29 +121,36 @@ export function AdminDashboardClient({
   pendingDrafts,
   calendarEvents,
 }: AdminDashboardProps) {
-  const [todayIso, setTodayIso] = useState<string>(() => toLocalIsoDate(new Date()));
-  const [greeting, setGreeting] = useState<string>('Welcome back');
+  const [todayIso, setTodayIso] = useState<string>(() =>
+    toLocalIsoDate(new Date()),
+  );
+  const [greeting, setGreeting] = useState<string>("Welcome back");
   const [calMonth, setCalMonth] = useState<Date>(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const [selectedDate, setSelectedDate] = useState<string>(() =>
-    toLocalIsoDate(new Date())
+    toLocalIsoDate(new Date()),
   );
   const [sendingReminders, setSendingReminders] = useState(false);
 
   // Sync greeting & local calendar date on client (prevents IST/UTC mismatch)
   useEffect(() => {
-    const now = new Date();
-    const localIso = toLocalIsoDate(now);
-    setTodayIso(localIso);
-    setSelectedDate(localIso);
-    setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1));
-    const h = now.getHours();
-    setGreeting(h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+    const timer = setTimeout(() => {
+      const now = new Date();
+      const localIso = toLocalIsoDate(now);
+      setTodayIso(localIso);
+      setSelectedDate(localIso);
+      setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+      const h = now.getHours();
+      setGreeting(
+        h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening",
+      );
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
-  const firstName = userName.split(' ')[0] || userName;
+  const firstName = userName.split(" ")[0] || userName;
 
   const calendarDays = useMemo(() => {
     const year = calMonth.getFullYear();
@@ -154,15 +161,15 @@ export function AdminDashboardClient({
     const cells: { iso: string | null; day: number | null }[] = [];
     for (let i = 0; i < firstDayIdx; i++) cells.push({ iso: null, day: null });
     for (let d = 1; d <= daysInMonth; d++) {
-      const mm = String(month + 1).padStart(2, '0');
-      const dd = String(d).padStart(2, '0');
+      const mm = String(month + 1).padStart(2, "0");
+      const dd = String(d).padStart(2, "0");
       cells.push({ iso: `${year}-${mm}-${dd}`, day: d });
     }
     return cells;
   }, [calMonth]);
 
   const eventsByDate = useMemo(() => {
-    const map = new Map<string, { title: string; type: 'visit' | 'fee' }[]>();
+    const map = new Map<string, { title: string; type: "visit" | "fee" }[]>();
     for (const ev of calendarEvents) {
       const list = map.get(ev.date) || [];
       list.push({ title: ev.title, type: ev.type });
@@ -174,31 +181,35 @@ export function AdminDashboardClient({
   const selectedDateEvents = eventsByDate.get(selectedDate) ?? [];
 
   const attendanceDonut = [
-    { name: 'Present', value: Math.max(0, kpis.todayPresent), color: '#016563' },
-    { name: 'Absent', value: Math.max(0, kpis.todayAbsent), color: '#EAB54F' },
+    {
+      name: "Present",
+      value: Math.max(0, kpis.todayPresent),
+      color: "#016563",
+    },
+    { name: "Absent", value: Math.max(0, kpis.todayAbsent), color: "#EAB54F" },
   ];
   const hasAttendanceToday = kpis.todayPresent + kpis.todayAbsent > 0;
 
   async function handleQuickFeeReminders() {
     setSendingReminders(true);
-    const toastId = toast.loading('Running scheduled fee reminders...');
+    const toastId = toast.loading("Running scheduled fee reminders...");
     try {
-      const res = await fetch('/api/fees/cron', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await fetch("/api/fees/cron", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ include_all_unpaid: false }),
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || 'Reminder run failed', { id: toastId });
+        toast.error(data.error || "Reminder run failed", { id: toastId });
         return;
       }
       toast.success(
         `Checked ${data.checked_unpaid} unpaid fees · dispatched ${data.reminders_sent} WhatsApp reminders.`,
-        { id: toastId }
+        { id: toastId },
       );
     } catch {
-      toast.error('Network error running fee reminders', { id: toastId });
+      toast.error("Network error running fee reminders", { id: toastId });
     } finally {
       setSendingReminders(false);
     }
@@ -206,46 +217,46 @@ export function AdminDashboardClient({
 
   const quickLinks = [
     {
-      label: 'Scan Register',
-      href: '/admin/attendance',
+      label: "Scan Register",
+      href: "/admin/attendance",
       icon: Camera,
-      bg: 'bg-[#E7F3F2] text-[#016563]',
+      bg: "bg-[#E7F3F2] text-[#016563]",
     },
     {
-      label: 'Collect Fee',
-      href: '/admin/fees',
+      label: "Collect Fee",
+      href: "/admin/fees",
       icon: IndianRupee,
-      bg: 'bg-emerald-50 text-emerald-700',
+      bg: "bg-emerald-50 text-emerald-700",
     },
     {
-      label: 'Students',
-      href: '/admin/students',
+      label: "Students",
+      href: "/admin/students",
       icon: Users,
-      bg: 'bg-sky-50 text-sky-700',
+      bg: "bg-sky-50 text-sky-700",
     },
     {
-      label: 'Report Cards',
-      href: '/admin/reports',
+      label: "Report Cards",
+      href: "/admin/reports",
       icon: FileSpreadsheet,
-      bg: 'bg-amber-50 text-amber-700',
+      bg: "bg-amber-50 text-amber-700",
     },
     {
-      label: 'Circulars',
-      href: '/admin/circulars',
+      label: "Circulars",
+      href: "/admin/circulars",
       icon: Megaphone,
-      bg: 'bg-teal-50 text-teal-700',
+      bg: "bg-teal-50 text-teal-700",
     },
     {
-      label: 'Voice CRM',
-      href: '/admin/leads',
+      label: "Voice CRM",
+      href: "/admin/leads",
       icon: PhoneCall,
-      bg: 'bg-slate-100 text-slate-700',
+      bg: "bg-slate-100 text-slate-700",
     },
   ];
 
-  const monthTitle = calMonth.toLocaleString('en-IN', {
-    month: 'long',
-    year: 'numeric',
+  const monthTitle = calMonth.toLocaleString("en-IN", {
+    month: "long",
+    year: "numeric",
   });
 
   return (
@@ -273,18 +284,18 @@ export function AdminDashboardClient({
                   {greeting}, {firstName}!
                 </h2>
                 <p className="text-sm text-white/82 mt-1.5 max-w-md leading-relaxed">
-                  You have{' '}
+                  You have{" "}
                   <strong className="text-white">
                     {kpis.studentCount} active students
                   </strong>
-                  ,{' '}
+                  ,{" "}
                   <strong className="text-white">
                     {kpis.pendingDraftsCount} draft notice(s)
                   </strong>
-                  , and{' '}
+                  , and{" "}
                   <strong className="text-white">
                     {formatInr(kpis.totalPending)}
-                  </strong>{' '}
+                  </strong>{" "}
                   in pending fees to track today.
                 </p>
               </div>
@@ -332,7 +343,7 @@ export function AdminDashboardClient({
                 className="w-full inline-flex items-center justify-between rounded-xl bg-[#EEF6F6] hover:bg-[#E0F0EF] px-3.5 py-2 text-xs font-semibold text-[#016563] transition cursor-pointer disabled:opacity-50"
               >
                 <span>
-                  {sendingReminders ? 'Dispatching...' : 'Run Reminder Cron'}
+                  {sendingReminders ? "Dispatching..." : "Run Reminder Cron"}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
@@ -426,13 +437,13 @@ export function AdminDashboardClient({
             <p className="mt-2.5 text-xl sm:text-2xl font-bold text-[#101A1A] font-mono tracking-tight truncate">
               {kpis.todayAttendancePct !== null
                 ? `${kpis.todayAttendancePct}%`
-                : '—'}
+                : "—"}
             </p>
             <div className="mt-1.5 flex items-end justify-between gap-2 min-w-0">
               <p className="text-[11px] text-[#7C8C8C] truncate">
                 {hasAttendanceToday
                   ? `${kpis.todayPresent} P · ${kpis.todayAbsent} A`
-                  : 'Pending scan'}
+                  : "Pending scan"}
               </p>
               <MiniSparkline
                 color="#D97706"
@@ -549,13 +560,13 @@ export function AdminDashboardClient({
                     />
                     <XAxis
                       dataKey="label"
-                      tick={{ fontSize: 11, fill: '#647474' }}
+                      tick={{ fontSize: 11, fill: "#647474" }}
                       axisLine={false}
                       tickLine={false}
                     />
                     <YAxis
                       width={44}
-                      tick={{ fontSize: 11, fill: '#647474' }}
+                      tick={{ fontSize: 11, fill: "#647474" }}
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(v) =>
@@ -563,16 +574,16 @@ export function AdminDashboardClient({
                       }
                     />
                     <Tooltip
-                      cursor={{ fill: '#F4F8F8' }}
+                      cursor={{ fill: "#F4F8F8" }}
                       formatter={(val, name) => [
                         formatInr(Number(val)),
-                        name === 'collected' ? 'Collected' : 'Pending',
+                        name === "collected" ? "Collected" : "Pending",
                       ]}
                       contentStyle={{
-                        borderRadius: '14px',
-                        border: 'none',
-                        boxShadow: '0 10px 28px -8px rgba(16,26,26,0.16)',
-                        fontSize: '12px',
+                        borderRadius: "14px",
+                        border: "none",
+                        boxShadow: "0 10px 28px -8px rgba(16,26,26,0.16)",
+                        fontSize: "12px",
                       }}
                     />
                     <Bar
@@ -756,7 +767,7 @@ export function AdminDashboardClient({
                       </p>
                       <p className="text-[11px] text-[#647474] truncate">
                         {lead.grade}
-                        {lead.visitDate ? ` · Visit ${lead.visitDate}` : ''}
+                        {lead.visitDate ? ` · Visit ${lead.visitDate}` : ""}
                       </p>
                     </div>
                     <span className="shrink-0 rounded-full bg-[#E7F3F2] px-2.5 py-0.5 text-[11px] font-semibold text-[#016563]">
@@ -787,8 +798,8 @@ export function AdminDashboardClient({
                     new Date(
                       calMonth.getFullYear(),
                       calMonth.getMonth() - 1,
-                      1
-                    )
+                      1,
+                    ),
                   )
                 }
                 className="h-7 w-7 rounded-full hover:bg-[#EFF3F3] text-[#526161] flex items-center justify-center cursor-pointer"
@@ -806,8 +817,8 @@ export function AdminDashboardClient({
                     new Date(
                       calMonth.getFullYear(),
                       calMonth.getMonth() + 1,
-                      1
-                    )
+                      1,
+                    ),
                   )
                 }
                 className="h-7 w-7 rounded-full hover:bg-[#EFF3F3] text-[#526161] flex items-center justify-center cursor-pointer"
@@ -837,8 +848,8 @@ export function AdminDashboardClient({
               const isToday = cell.iso === todayIso;
               const isSelected = cell.iso === selectedDate;
               const dayEvents = eventsByDate.get(cell.iso) ?? [];
-              const hasVisit = dayEvents.some((e) => e.type === 'visit');
-              const hasFee = dayEvents.some((e) => e.type === 'fee');
+              const hasVisit = dayEvents.some((e) => e.type === "visit");
+              const hasFee = dayEvents.some((e) => e.type === "fee");
 
               return (
                 <button
@@ -847,10 +858,10 @@ export function AdminDashboardClient({
                   onClick={() => setSelectedDate(cell.iso!)}
                   className={`relative h-9 rounded-xl text-xs font-medium flex flex-col items-center justify-center transition cursor-pointer ${
                     isSelected
-                      ? 'bg-[#016563] text-white font-bold shadow-sm'
+                      ? "bg-[#016563] text-white font-bold shadow-sm"
                       : isToday
-                      ? 'bg-[#E7F3F2] text-[#016563] font-bold'
-                      : 'text-[#1E2C2C] hover:bg-[#EFF3F3]'
+                        ? "bg-[#E7F3F2] text-[#016563] font-bold"
+                        : "text-[#1E2C2C] hover:bg-[#EFF3F3]"
                   }`}
                 >
                   <span>{cell.day}</span>
@@ -859,14 +870,14 @@ export function AdminDashboardClient({
                       {hasVisit && (
                         <span
                           className={`h-1 w-1 rounded-full ${
-                            isSelected ? 'bg-white' : 'bg-[#016563]'
+                            isSelected ? "bg-white" : "bg-[#016563]"
                           }`}
                         />
                       )}
                       {hasFee && (
                         <span
                           className={`h-1 w-1 rounded-full ${
-                            isSelected ? 'bg-amber-300' : 'bg-amber-500'
+                            isSelected ? "bg-amber-300" : "bg-amber-500"
                           }`}
                         />
                       )}
@@ -898,14 +909,14 @@ export function AdminDashboardClient({
                   <div
                     key={idx}
                     className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
-                      ev.type === 'visit'
-                        ? 'bg-[#EEF6F6] text-[#014C4A]'
-                        : 'bg-[#FEF7E8] text-[#8A5A00]'
+                      ev.type === "visit"
+                        ? "bg-[#EEF6F6] text-[#014C4A]"
+                        : "bg-[#FEF7E8] text-[#8A5A00]"
                     }`}
                   >
                     <span
                       className={`h-2 w-2 rounded-full shrink-0 ${
-                        ev.type === 'visit' ? 'bg-[#016563]' : 'bg-[#EAB54F]'
+                        ev.type === "visit" ? "bg-[#016563]" : "bg-[#EAB54F]"
                       }`}
                     />
                     <span className="truncate font-medium">{ev.title}</span>

@@ -139,10 +139,6 @@ export function FeeLedgerManager({
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
-    setDueDate(getDefaultDueDate());
-  }, []);
-
-  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setAssignOpen(false);

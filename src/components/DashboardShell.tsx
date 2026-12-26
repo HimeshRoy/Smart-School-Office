@@ -41,39 +41,38 @@ interface NavItem {
 }
 
 function getNavItems(role: AppUser["role"]): NavItem[] {
-   if (role === 'principal') {
+  if (role === "principal") {
     return [
       {
-        label: 'Command Center',
-        shortLabel: 'Overview',
-        href: '/principal',
+        label: "Command Center",
+        shortLabel: "Overview",
+        href: "/principal",
         icon: LayoutDashboard,
-        keywords: 'dashboard analytics kpi fees attendance leads',
+        keywords: "dashboard analytics kpi fees attendance leads",
       },
       {
-        label: 'Academics',
-        shortLabel: 'Session',
-        href: '/principal/academics',
+        label: "Academics",
+        shortLabel: "Session",
+        href: "/principal/academics",
         icon: CalendarRange,
-        keywords: 'academic year session start end class section room capacity',
+        keywords: "academic year session start end class section room capacity",
       },
       {
-        label: 'Teachers',
-        shortLabel: 'Teachers',
-        href: '/principal/teachers',
+        label: "Teachers",
+        shortLabel: "Teachers",
+        href: "/principal/teachers",
         icon: GraduationCap,
-        keywords: 'faculty staff assign class add teacher password',
+        keywords: "faculty staff assign class add teacher password",
       },
       {
-        label: 'Transfer Certs',
-        shortLabel: 'TC',
-        href: '/principal/tc',
+        label: "Transfer Certs",
+        shortLabel: "TC",
+        href: "/principal/tc",
         icon: FileCheck2,
-        keywords: 'tc transfer certificate leaving pdf student',
+        keywords: "tc transfer certificate leaving pdf student",
       },
     ];
   }
-
 
   if (role === "admin") {
     return [
@@ -173,9 +172,13 @@ function LiveLocalClock() {
   const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
-    setNow(new Date());
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
+    const tick = () => setNow(new Date());
+    const kickoff = setTimeout(tick, 0);
+    const id = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(kickoff);
+      clearInterval(id);
+    };
   }, []);
 
   if (!now) {
@@ -274,7 +277,6 @@ export function DashboardShell({
 
   const sidebarInner = (
     <div className="flex h-full flex-col bg-gradient-to-b from-[#015D5B] via-[#01504E] to-[#013F3E] text-white select-none">
-      {/* Brand Header */}
       <div className="flex items-center justify-between px-5 pt-6 pb-5">
         <Link
           href={navItems[0]?.href || "/"}
@@ -304,7 +306,6 @@ export function DashboardShell({
         </button>
       </div>
 
-      {/* Main Navigation — Floating White Active Pill */}
       <nav className="flex-1 px-3.5 py-2 space-y-1.5 overflow-y-auto">
         {navItems.map((item) => {
           const active = pathname === item.href;
@@ -356,7 +357,6 @@ export function DashboardShell({
         })}
       </nav>
 
-      {/* Account & Logout */}
       <div className="px-4 py-5 mt-2 border-t border-white/10 space-y-3">
         <div className="flex items-center gap-3 px-1">
           <div className="h-9 w-9 rounded-full bg-white/15 text-white text-xs font-bold flex items-center justify-center shrink-0">
@@ -389,12 +389,10 @@ export function DashboardShell({
   return (
     <div className="min-h-screen w-full overflow-x-clip bg-[#ECF1F1] px-2.5 pb-4 sm:px-4 lg:px-5">
       <div className="mx-auto flex w-full max-w-[1540px] items-start gap-4 lg:gap-5">
-        {/* FLOATING ROUNDED SIDEBAR (Desktop — aligned with navbar top-5) */}
         <aside className="hidden lg:block w-[240px] shrink-0 sticky top-5 mt-5 h-[calc(100vh-2.5rem)] rounded-[26px] overflow-hidden sidebar-float">
           {sidebarInner}
         </aside>
 
-        {/* Mobile Slide-Over Floating Drawer */}
         {mobileOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex p-2.5">
             <div
@@ -407,12 +405,9 @@ export function DashboardShell({
           </div>
         )}
 
-        {/* RIGHT WORKSPACE COLUMN */}
         <div className="flex-1 min-w-0 flex flex-col">
-          {/* STICKY TOP MASK — covers top gap completely so scrolled content NEVER peeks above the floating navbar */}
           <div className="sticky top-0 z-30 bg-[#ECF1F1]/95 backdrop-blur-md pt-2.5 pb-3.5 sm:pt-4 sm:pb-4 lg:pt-5 lg:pb-5">
             <header className="h-[64px] rounded-[22px] bg-white px-3.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 surface-card">
-              {/* Left: Menu (mobile) + Page Title */}
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
@@ -427,7 +422,6 @@ export function DashboardShell({
                 </h1>
               </div>
 
-              {/* Center: Search Pill (Tablet/Desktop) */}
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
@@ -444,7 +438,6 @@ export function DashboardShell({
                 </kbd>
               </button>
 
-              {/* Right: Search Icon (Mobile) + Live Clock + Bell + Avatar */}
               <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                 <button
                   type="button"
@@ -457,7 +450,6 @@ export function DashboardShell({
 
                 <LiveLocalClock />
 
-                {/* Notification Bell */}
                 <div className="relative">
                   <button
                     type="button"
@@ -555,7 +547,6 @@ export function DashboardShell({
                   )}
                 </div>
 
-                {/* User Avatar */}
                 <div
                   title={`${user.full_name} (${ROLE_LABEL[user.role]})`}
                   className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-gradient-to-br from-[#027875] to-[#014C4A] text-white text-xs font-bold flex items-center justify-center shadow-sm shrink-0"
@@ -566,12 +557,10 @@ export function DashboardShell({
             </header>
           </div>
 
-          {/* MAIN CONTENT */}
           <main className="w-full min-w-0 pb-24 lg:pb-6">{children}</main>
         </div>
       </div>
 
-      {/* Ctrl+K Quick Command Palette */}
       {searchOpen && (
         <div className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-[#101A1A]/45 backdrop-blur-[2px]">
           <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl overflow-hidden">
@@ -625,7 +614,6 @@ export function DashboardShell({
         </div>
       )}
 
-      {/* Floating Rounded Mobile Bottom Dock */}
       {mobileBarItems.length > 1 && (
         <nav
           aria-label="Mobile quick navigation"

@@ -1,6 +1,6 @@
-'use client';
+"use client";
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   CheckCircle2,
@@ -14,8 +14,8 @@ import {
   Users,
   X,
   ZoomIn,
-} from 'lucide-react';
-import { toast } from 'sonner';
+} from "lucide-react";
+import { toast } from "sonner";
 
 interface ClassStudent {
   id: string;
@@ -30,7 +30,7 @@ interface ScanResponse {
   preview_url: string | null;
   class_section: string;
   date: string;
-  ai_mode: 'gemini' | 'manual_fallback';
+  ai_mode: "gemini" | "manual_fallback";
   notes: string;
   detected_absent_rolls: string[];
   students: ClassStudent[];
@@ -43,7 +43,7 @@ interface ConfirmResult {
   whatsapp_results: {
     studentName: string;
     to: string;
-    mode: 'live' | 'sandbox';
+    mode: "live" | "sandbox";
     delivered: boolean;
     error?: string;
   }[];
@@ -51,8 +51,8 @@ interface ConfirmResult {
 
 function toLocalIsoDate(d: Date) {
   const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -60,12 +60,12 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
   const sortedClasses = useMemo(
     () =>
       [...classes].sort((a, b) =>
-        a.localeCompare(b, undefined, { numeric: true })
+        a.localeCompare(b, undefined, { numeric: true }),
       ),
-    [classes]
+    [classes],
   );
 
-  const [selectedClass, setSelectedClass] = useState(sortedClasses[0] || '7A');
+  const [selectedClass, setSelectedClass] = useState(sortedClasses[0] || "7A");
   const [date, setDate] = useState(() => toLocalIsoDate(new Date()));
   const [file, setFile] = useState<File | null>(null);
   const [localPreview, setLocalPreview] = useState<string | null>(null);
@@ -75,35 +75,40 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
   const [confirming, setConfirming] = useState(false);
   const [scanData, setScanData] = useState<ScanResponse | null>(null);
   const [absentIds, setAbsentIds] = useState<Set<string>>(new Set());
-  const [studentQuery, setStudentQuery] = useState('');
-  const [confirmResult, setConfirmResult] = useState<ConfirmResult | null>(null);
+  const [studentQuery, setStudentQuery] = useState("");
+  const [confirmResult, setConfirmResult] = useState<ConfirmResult | null>(
+    null,
+  );
   const [zoomOpen, setZoomOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
-  // Sync local date on mount
+  function applyFile(nextFile: File | null) {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    const nextUrl = nextFile ? URL.createObjectURL(nextFile) : null;
+    previewUrlRef.current = nextUrl;
+    setLocalPreview(nextUrl);
+    setFile(nextFile);
+  }
+
   useEffect(() => {
-    setDate(toLocalIsoDate(new Date()));
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
   }, []);
 
-  // Manage local object URL safely
-  useEffect(() => {
-    if (!file) {
-      setLocalPreview(null);
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setLocalPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-
-  // Escape closes zoom modal
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setZoomOpen(false);
+      if (e.key === "Escape") setZoomOpen(false);
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const currentStep = confirmResult ? 3 : scanData ? 2 : 1;
@@ -113,7 +118,7 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
     const q = studentQuery.trim().toLowerCase();
     return [...scanData.students]
       .sort((a, b) =>
-        a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+        a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true }),
       )
       .filter((s) => {
         if (!q) return true;
@@ -127,43 +132,43 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
 
   function handleSelectFile(nextFile: File | null) {
     if (!nextFile) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(nextFile.type)) {
-      toast.error('Please upload a JPG, PNG, or WebP register photo.');
+    if (!["image/jpeg", "image/png", "image/webp"].includes(nextFile.type)) {
+      toast.error("Please upload a JPG, PNG, or WebP register photo.");
       return;
     }
     if (nextFile.size > 5 * 1024 * 1024) {
-      toast.error('Image must be 5 MB or smaller.');
+      toast.error("Image must be 5 MB or smaller.");
       return;
     }
-    setFile(nextFile);
+    applyFile(nextFile);
   }
 
   async function handleScan(e: React.FormEvent) {
     e.preventDefault();
     if (!file) {
-      toast.error('Capture or select a paper register photo first.');
+      toast.error("Capture or select a paper register photo first.");
       return;
     }
 
     setScanning(true);
     setConfirmResult(null);
     const toastId = toast.loading(
-      `Scanning Class ${selectedClass} register with Vision AI...`
+      `Scanning Class ${selectedClass} register with Vision AI...`,
     );
 
     try {
       const fd = new FormData();
-      fd.append('photo', file);
-      fd.append('class_section', selectedClass);
-      fd.append('date', date);
+      fd.append("photo", file);
+      fd.append("class_section", selectedClass);
+      fd.append("date", date);
 
-      const res = await fetch('/api/attendance/scan', {
-        method: 'POST',
+      const res = await fetch("/api/attendance/scan", {
+        method: "POST",
         body: fd,
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || 'Failed to scan register photo.', {
+        toast.error(data.error || "Failed to scan register photo.", {
           id: toastId,
         });
         return;
@@ -171,24 +176,24 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
 
       const parsed = data as ScanResponse;
       setScanData(parsed);
-      setStudentQuery('');
+      setStudentQuery("");
 
       const rollSet = new Set(parsed.detected_absent_rolls);
       const initialAbsent = new Set(
         parsed.students
           .filter((s) => rollSet.has(String(s.roll_no).trim()))
-          .map((s) => s.id)
+          .map((s) => s.id),
       );
       setAbsentIds(initialAbsent);
 
       toast.success(
-        parsed.ai_mode === 'gemini'
+        parsed.ai_mode === "gemini"
           ? `Vision AI detected ${initialAbsent.size} absent student(s). Verify before sending.`
-          : 'Register photo uploaded. Tap any absent student below to verify.',
-        { id: toastId }
+          : "Register photo uploaded. Tap any absent student below to verify.",
+        { id: toastId },
       );
     } catch {
-      toast.error('Network error while uploading register photo.', {
+      toast.error("Network error while uploading register photo.", {
         id: toastId,
       });
     } finally {
@@ -209,13 +214,13 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
     if (!scanData) return;
     setConfirming(true);
     const toastId = toast.loading(
-      `Saving Class ${scanData.class_section} attendance & dispatching ${absentIds.size} alert(s)...`
+      `Saving Class ${scanData.class_section} attendance & dispatching ${absentIds.size} alert(s)...`,
     );
 
     try {
-      const res = await fetch('/api/attendance/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await fetch("/api/attendance/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           class_section: scanData.class_section,
           date: scanData.date,
@@ -225,7 +230,7 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || 'Failed to confirm attendance.', {
+        toast.error(data.error || "Failed to confirm attendance.", {
           id: toastId,
         });
         return;
@@ -235,45 +240,46 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
       setConfirmResult(parsed);
       toast.success(
         `Saved (${parsed.present_count} Present, ${parsed.absent_count} Absent) & alerts dispatched.`,
-        { id: toastId }
+        { id: toastId },
       );
     } catch {
-      toast.error('Network error while confirming attendance.', { id: toastId });
+      toast.error("Network error while confirming attendance.", {
+        id: toastId,
+      });
     } finally {
       setConfirming(false);
     }
   }
 
   function handleResetForNextClass() {
-    setFile(null);
+    applyFile(null);
     setScanData(null);
     setAbsentIds(new Set());
     setConfirmResult(null);
-    setStudentQuery('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    setStudentQuery("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   const activePreviewUrl = scanData?.preview_url || localPreview;
 
   return (
     <div className="space-y-5 min-w-0">
-      {/* Page Header + 3-Step Indicator */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="min-w-0">
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#101A1A]">
             Attendance Photo-to-Track
           </h2>
           <p className="text-xs sm:text-sm text-[#556666] mt-0.5">
-            Snap the Period-1 paper register, confirm absentees in 5 seconds, and notify parents on WhatsApp.
+            Snap the Period-1 paper register, confirm absentees in 5 seconds,
+            and notify parents on WhatsApp.
           </p>
         </div>
 
-        {/* Compact Stepper Pill */}
         <div className="inline-flex items-center gap-1.5 rounded-2xl bg-white p-1.5 surface-card self-start lg:self-auto">
           {[
-            { step: 1, label: 'Capture' },
-            { step: 2, label: '1-Tap Verify' },
-            { step: 3, label: 'Sent' },
+            { step: 1, label: "Capture" },
+            { step: 2, label: "1-Tap Verify" },
+            { step: 3, label: "Sent" },
           ].map((item) => {
             const done = currentStep > item.step;
             const active = currentStep === item.step;
@@ -282,10 +288,10 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                 key={item.step}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                   active
-                    ? 'bg-[#016563] text-white shadow-2xs'
+                    ? "bg-[#016563] text-white shadow-2xs"
                     : done
-                    ? 'bg-[#E7F3F2] text-[#016563]'
-                    : 'text-[#839494]'
+                      ? "bg-[#E7F3F2] text-[#016563]"
+                      : "text-[#839494]"
                 }`}
               >
                 <span className="font-mono text-[11px]">{item.step}.</span>
@@ -296,7 +302,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
         </div>
       </div>
 
-      {/* Step 1: Register Capture Form */}
       <form
         onSubmit={handleScan}
         className="rounded-[22px] surface-card p-5 sm:p-6 space-y-5"
@@ -366,7 +371,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
           </div>
         </div>
 
-        {/* Drag-and-Drop / Camera Upload Zone */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -380,10 +384,10 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
           }}
           className={`relative rounded-2xl border-2 border-dashed transition p-4 sm:p-5 ${
             isDragging
-              ? 'border-[#016563] bg-[#E7F3F2]/70'
+              ? "border-[#016563] bg-[#E7F3F2]/70"
               : file
-              ? 'border-[#B8DCDA] bg-[#F4FAFA]'
-              : 'border-[#D1DDDD] bg-[#F7FAFA] hover:border-[#016563]/60'
+                ? "border-[#B8DCDA] bg-[#F4FAFA]"
+                : "border-[#D1DDDD] bg-[#F7FAFA] hover:border-[#016563]/60"
           }`}
         >
           <input
@@ -409,7 +413,7 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                     {file.name}
                   </p>
                   <p className="text-xs text-[#647474] mt-0.5">
-                    {(file.size / 1024).toFixed(0)} KB · Ready to scan for Class{' '}
+                    {(file.size / 1024).toFixed(0)} KB · Ready to scan for Class{" "}
                     <span className="font-semibold text-[#016563]">
                       {selectedClass}
                     </span>
@@ -428,8 +432,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                 <button
                   type="button"
                   onClick={() => {
-                    setFile(null);
-                    if (fileInputRef.current) fileInputRef.current.value = '';
+                    applyFile(null);
+                    if (fileInputRef.current) fileInputRef.current.value = "";
                   }}
                   aria-label="Remove photo"
                   className="h-8 w-8 rounded-xl bg-white hover:bg-rose-50 border border-[#DCE4E4] text-[#647474] hover:text-rose-600 flex items-center justify-center cursor-pointer"
@@ -452,7 +456,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                   Click to snap or upload paper register photo
                 </p>
                 <p className="text-xs text-[#647474] mt-0.5">
-                  Supports JPG, PNG, or WebP up to 5 MB · Drag &amp; drop also works
+                  Supports JPG, PNG, or WebP up to 5 MB · Drag &amp; drop also
+                  works
                 </p>
               </div>
             </button>
@@ -460,10 +465,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
         </div>
       </form>
 
-      {/* Step 2: Mandatory 1-Tap Office Verification */}
       {scanData && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Uploaded Register Preview with Zoom Lightbox */}
           <section className="lg:col-span-5 rounded-[22px] surface-card p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#101A1A]">
@@ -471,9 +474,9 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
               </h3>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E7F3F2] px-2.5 py-1 text-[11px] font-semibold text-[#016563]">
                 <Sparkles className="h-3 w-3" />
-                {scanData.ai_mode === 'gemini'
-                  ? 'Gemini Vision Active'
-                  : 'Manual Verify Mode'}
+                {scanData.ai_mode === "gemini"
+                  ? "Gemini Vision Active"
+                  : "Manual Verify Mode"}
               </span>
             </div>
 
@@ -502,7 +505,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
             </p>
           </section>
 
-          {/* Right: 1-Tap Absentee Confirmation Roster */}
           <section className="lg:col-span-7 rounded-[22px] surface-card p-5 sm:p-6 flex flex-col justify-between gap-5">
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -511,7 +513,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                     1-Tap Verification · Class {scanData.class_section}
                   </h3>
                   <p className="text-xs text-[#647474] mt-0.5">
-                    Tap any student to switch Present / Absent. Only marked absentees receive WhatsApp alerts.
+                    Tap any student to switch Present / Absent. Only marked
+                    absentees receive WhatsApp alerts.
                   </p>
                 </div>
 
@@ -525,7 +528,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                 </div>
               </div>
 
-              {/* Quick Filter + Mark All Present */}
               <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center justify-between">
                 <div className="relative flex-1">
                   <Search className="h-4 w-4 text-[#839494] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -548,7 +550,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                 )}
               </div>
 
-              {/* Student Toggle Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
                 {sortedStudents.map((student) => {
                   const isAbsent = absentIds.has(student.id);
@@ -559,8 +560,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                       onClick={() => toggleAbsent(student.id)}
                       className={`flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 text-left transition-all cursor-pointer ${
                         isAbsent
-                          ? 'bg-rose-50 ring-1 ring-rose-300 text-rose-950'
-                          : 'bg-[#F6F9F9] hover:bg-[#ECF4F4] text-[#101A1A]'
+                          ? "bg-rose-50 ring-1 ring-rose-300 text-rose-950"
+                          : "bg-[#F6F9F9] hover:bg-[#ECF4F4] text-[#101A1A]"
                       }`}
                     >
                       <div className="min-w-0">
@@ -577,11 +578,11 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                       <span
                         className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold tracking-wide ${
                           isAbsent
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white text-[#016563] shadow-2xs'
+                            ? "bg-rose-600 text-white"
+                            : "bg-white text-[#016563] shadow-2xs"
                         }`}
                       >
-                        {isAbsent ? 'ABSENT' : 'PRESENT'}
+                        {isAbsent ? "ABSENT" : "PRESENT"}
                       </span>
                     </button>
                   );
@@ -589,17 +590,22 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
               </div>
             </div>
 
-            {/* Confirm Footer Bar */}
             <div className="pt-4 border-t border-[#EEF3F3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-[#556666]">
                 <Users className="h-4 w-4 text-[#016563]" />
                 <span>
-                  Date: <strong className="font-mono text-[#101A1A]">{scanData.date}</strong> ·{' '}
+                  Date:{" "}
+                  <strong className="font-mono text-[#101A1A]">
+                    {scanData.date}
+                  </strong>{" "}
+                  ·{" "}
                   <strong className="text-[#016563]">
                     {scanData.students.length - absentIds.size} Present
-                  </strong>{' '}
-                  ·{' '}
-                  <strong className="text-rose-700">{absentIds.size} Absent</strong>
+                  </strong>{" "}
+                  ·{" "}
+                  <strong className="text-rose-700">
+                    {absentIds.size} Absent
+                  </strong>
                 </span>
               </div>
 
@@ -626,7 +632,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
         </div>
       )}
 
-      {/* Step 3: Live Confirmation & WhatsApp Dispatch Log */}
       {confirmResult && (
         <section className="rounded-[22px] surface-card p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -641,11 +646,11 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                 <p className="text-xs text-[#556666] mt-0.5">
                   <strong className="text-[#016563]">
                     {confirmResult.present_count} Present
-                  </strong>{' '}
-                  ·{' '}
+                  </strong>{" "}
+                  ·{" "}
                   <strong className="text-rose-700">
                     {confirmResult.absent_count} Absent
-                  </strong>{' '}
+                  </strong>{" "}
                   logged to Principal &amp; Faculty dashboards.
                 </p>
               </div>
@@ -679,15 +684,15 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
                   <span
                     className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                       r.delivered
-                        ? 'bg-[#E7F3F2] text-[#016563]'
-                        : 'bg-rose-50 text-rose-700'
+                        ? "bg-[#E7F3F2] text-[#016563]"
+                        : "bg-rose-50 text-rose-700"
                     }`}
                   >
                     {r.delivered
-                      ? r.mode === 'live'
-                        ? 'WhatsApp Sent'
-                        : 'Sent (Sandbox)'
-                      : r.error || 'Failed'}
+                      ? r.mode === "live"
+                        ? "WhatsApp Sent"
+                        : "Sent (Sandbox)"
+                      : r.error || "Failed"}
                   </span>
                 </div>
               ))}
@@ -696,7 +701,6 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
         </section>
       )}
 
-      {/* Centered Register Photo Zoom Lightbox */}
       {zoomOpen && activePreviewUrl && (
         <div
           role="dialog"
@@ -711,7 +715,8 @@ export function AttendanceScanner({ classes }: { classes: string[] }) {
           >
             <div className="flex items-center justify-between px-2">
               <p className="text-sm font-bold text-[#101A1A]">
-                Register Photo · Class {scanData?.class_section || selectedClass} (
+                Register Photo · Class{" "}
+                {scanData?.class_section || selectedClass} (
                 {scanData?.date || date})
               </p>
               <button
