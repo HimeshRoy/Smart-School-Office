@@ -1,26 +1,29 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { PageTransitionSkeleton } from "@/components/ui/PageTransitionSkeleton";
+
 import {
   Bell,
-  Building2,
+  CalendarRange,
   Camera,
   ChevronRight,
   Clock,
+  FileCheck2,
   FileSpreadsheet,
+  GraduationCap,
   IndianRupee,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Megaphone,
   Menu,
   PhoneCall,
   Search,
   Users,
-  FileCheck2,
-  CalendarRange,
-  GraduationCap,
   X,
 } from "lucide-react";
 import { signOutAction } from "@/app/(auth)/actions";
@@ -244,9 +247,17 @@ export function DashboardShell({
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [pendingNav, setPendingNav] = useState<{
+    from: string;
+    to: string;
+  } | null>(null);
+
+  const isNavigating = Boolean(pendingNav && pendingNav.from === pathname);
+  const activeHref = isNavigating && pendingNav ? pendingNav.to : pathname;
 
   const navItems = useMemo(() => getNavItems(user.role), [user.role]);
-  const currentItem = navItems.find((i) => i.href === pathname) || navItems[0];
+  const currentItem =
+    navItems.find((i) => i.href === activeHref) || navItems[0];
   const mobileBarItems = navItems.slice(0, 4);
   const totalAlerts =
     alerts.pendingDrafts + alerts.overdueFees + alerts.newLeads;
@@ -275,22 +286,45 @@ export function DashboardShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  function handleNavClick(href: string) {
+    setMobileOpen(false);
+    if (href !== pathname) {
+      setPendingNav({ from: pathname, to: href });
+    }
+  }
+
   const sidebarInner = (
-    <div className="flex h-full flex-col bg-gradient-to-b from-[#015D5B] via-[#01504E] to-[#013F3E] text-white select-none">
+    <div className="flex h-full flex-col bg-gradient-to-b from-[#015D5B] via-[#014E4C] to-[#013B3A] text-white select-none">
       <div className="flex items-center justify-between px-5 pt-6 pb-5">
         <Link
           href={navItems[0]?.href || "/"}
-          onClick={() => setMobileOpen(false)}
+          onClick={() => handleNavClick(navItems[0]?.href || "/")}
           className="flex items-center gap-3 min-w-0"
         >
-          <div className="h-10 w-10 rounded-xl bg-white text-[#016563] flex items-center justify-center shrink-0 shadow-[0_6px_14px_rgba(0,0,0,0.18)]">
-            <Building2 className="h-5 w-5" />
+          <div className="relative h-11 w-11 rounded-2xl bg-white p-1.5 flex items-center justify-center shrink-0 shadow-[0_8px_18px_rgba(0,0,0,0.22)] ring-1 ring-white/40 overflow-hidden">
+            {school.logo_url ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={school.logo_url}
+                alt={school.name}
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <Image
+                src="/images/school-crest.png"
+                alt="School crest"
+                width={36}
+                height={36}
+                priority
+                className="h-full w-full object-contain"
+              />
+            )}
           </div>
           <div className="min-w-0">
-            <p className="text-[15px] font-bold tracking-tight text-white truncate leading-tight">
+            <p className="text-[14.5px] font-extrabold tracking-tight text-white truncate leading-tight">
               SMART SCHOOL
             </p>
-            <p className="text-[11px] text-white/65 truncate mt-0.5">
+            <p className="text-[11px] text-[#BFE3E1] truncate mt-0.5 font-medium">
               {school.name}
             </p>
           </div>
@@ -308,7 +342,8 @@ export function DashboardShell({
 
       <nav className="flex-1 px-3.5 py-2 space-y-1.5 overflow-y-auto">
         {navItems.map((item) => {
-          const active = pathname === item.href;
+          const active = activeHref === item.href;
+          const loadingThis = isNavigating && pendingNav?.to === item.href;
           const Icon = item.icon;
           const badge =
             item.href === "/admin/circulars" && alerts.pendingDrafts > 0
@@ -323,21 +358,26 @@ export function DashboardShell({
             <Link
               key={item.href}
               href={item.href}
-              onClick={() => setMobileOpen(false)}
-              className={`group flex items-center justify-between rounded-2xl px-4 py-3 text-[13.5px] font-medium transition-all ${
+              prefetch={true}
+              onClick={() => handleNavClick(item.href)}
+              className={`group flex items-center justify-between rounded-2xl px-4 py-3 text-[13.5px] font-medium transition-colors duration-150 ${
                 active
                   ? "bg-white text-[#016563] font-semibold shadow-[0_8px_20px_-6px_rgba(0,0,0,0.3)]"
-                  : "text-white/78 hover:bg-white/10 hover:text-white"
+                  : "text-white/80 hover:bg-white/10 hover:text-white"
               }`}
             >
               <span className="flex items-center gap-3.5 min-w-0">
-                <Icon
-                  className={`h-[18px] w-[18px] shrink-0 ${
-                    active
-                      ? "text-[#016563]"
-                      : "text-white/65 group-hover:text-white"
-                  }`}
-                />
+                {loadingThis ? (
+                  <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin text-[#016563]" />
+                ) : (
+                  <Icon
+                    className={`h-[18px] w-[18px] shrink-0 ${
+                      active
+                        ? "text-[#016563]"
+                        : "text-white/65 group-hover:text-white"
+                    }`}
+                  />
+                )}
                 <span className="truncate">{item.label}</span>
               </span>
 
@@ -359,14 +399,14 @@ export function DashboardShell({
 
       <div className="px-4 py-5 mt-2 border-t border-white/10 space-y-3">
         <div className="flex items-center gap-3 px-1">
-          <div className="h-9 w-9 rounded-full bg-white/15 text-white text-xs font-bold flex items-center justify-center shrink-0">
+          <div className="h-9 w-9 rounded-full bg-gradient-to-br from-[#EAB54F] to-[#D49A2A] text-[#101A1A] text-xs font-extrabold flex items-center justify-center shrink-0 shadow-sm">
             {getInitials(user.full_name)}
           </div>
           <div className="min-w-0">
             <p className="text-xs font-semibold text-white truncate">
               {user.full_name}
             </p>
-            <p className="text-[11px] text-white/60 truncate">
+            <p className="text-[11px] text-white/65 truncate">
               {ROLE_LABEL[user.role]}
               {user.assigned_class ? ` · ${user.assigned_class}` : ""}
             </p>
@@ -389,14 +429,14 @@ export function DashboardShell({
   return (
     <div className="min-h-screen w-full overflow-x-clip bg-[#ECF1F1] px-2.5 pb-4 sm:px-4 lg:px-5">
       <div className="mx-auto flex w-full max-w-[1540px] items-start gap-4 lg:gap-5">
-        <aside className="hidden lg:block w-[240px] shrink-0 sticky top-5 mt-5 h-[calc(100vh-2.5rem)] rounded-[26px] overflow-hidden sidebar-float">
+        <aside className="hidden lg:block w-[244px] shrink-0 sticky top-5 mt-5 h-[calc(100vh-2.5rem)] rounded-[26px] overflow-hidden sidebar-float">
           {sidebarInner}
         </aside>
 
         {mobileOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex p-2.5">
             <div
-              className="fixed inset-0 bg-[#101A1A]/45 backdrop-blur-[2px]"
+              className="fixed inset-0 bg-[#101A1A]/50"
               onClick={() => setMobileOpen(false)}
             />
             <div className="relative z-10 w-[264px] max-w-[82vw] h-full rounded-[26px] overflow-hidden shadow-2xl">
@@ -406,7 +446,7 @@ export function DashboardShell({
         )}
 
         <div className="flex-1 min-w-0 flex flex-col">
-          <div className="sticky top-0 z-30 bg-[#ECF1F1]/95 backdrop-blur-md pt-2.5 pb-3.5 sm:pt-4 sm:pb-4 lg:pt-5 lg:pb-5">
+          <div className="sticky top-0 z-30 bg-[#ECF1F1] pt-2.5 pb-3.5 sm:pt-4 sm:pb-4 lg:pt-5 lg:pb-5">
             <header className="h-[64px] rounded-[22px] bg-white px-3.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 surface-card">
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
@@ -417,15 +457,20 @@ export function DashboardShell({
                 >
                   <Menu className="h-5 w-5" />
                 </button>
-                <h1 className="text-base sm:text-xl font-bold tracking-tight text-[#101A1A] truncate">
-                  {currentItem?.label || "Dashboard"}
-                </h1>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <h1 className="text-base sm:text-xl font-bold tracking-tight text-[#101A1A] truncate">
+                    {currentItem?.label || "Dashboard"}
+                  </h1>
+                  {isNavigating && (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#016563] shrink-0" />
+                  )}
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="hidden md:flex items-center justify-between gap-3 flex-1 max-w-md rounded-full bg-[#F3F7F7] hover:bg-[#EBF2F2] px-4 py-2.5 text-xs text-[#7C8C8C] transition cursor-pointer"
+                className="hidden md:flex items-center justify-between gap-3 flex-1 max-w-md rounded-full bg-[#F3F7F7] hover:bg-[#EBF2F2] px-4 py-2.5 text-xs text-[#7C8C8C] transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Search className="h-4 w-4 text-[#7C8C8C] shrink-0" />
@@ -455,7 +500,7 @@ export function DashboardShell({
                     type="button"
                     onClick={() => setNotifOpen((v) => !v)}
                     aria-label="Notifications"
-                    className="relative h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#F3F7F7] hover:bg-[#E7F3F2] text-[#556666] hover:text-[#016563] flex items-center justify-center transition cursor-pointer"
+                    className="relative h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#F3F7F7] hover:bg-[#E7F3F2] text-[#556666] hover:text-[#016563] flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <Bell className="h-[18px] w-[18px]" />
                     {totalAlerts > 0 && (
@@ -491,7 +536,10 @@ export function DashboardShell({
                               {alerts.pendingDrafts > 0 && (
                                 <Link
                                   href="/admin/circulars"
-                                  onClick={() => setNotifOpen(false)}
+                                  onClick={() => {
+                                    setNotifOpen(false);
+                                    handleNavClick("/admin/circulars");
+                                  }}
                                   className="flex items-center justify-between px-4 py-3 hover:bg-[#F4F8F8]"
                                 >
                                   <div>
@@ -508,7 +556,10 @@ export function DashboardShell({
                               {alerts.overdueFees > 0 && (
                                 <Link
                                   href="/admin/fees"
-                                  onClick={() => setNotifOpen(false)}
+                                  onClick={() => {
+                                    setNotifOpen(false);
+                                    handleNavClick("/admin/fees");
+                                  }}
                                   className="flex items-center justify-between px-4 py-3 hover:bg-[#F4F8F8]"
                                 >
                                   <div>
@@ -525,7 +576,10 @@ export function DashboardShell({
                               {alerts.newLeads > 0 && (
                                 <Link
                                   href="/admin/leads"
-                                  onClick={() => setNotifOpen(false)}
+                                  onClick={() => {
+                                    setNotifOpen(false);
+                                    handleNavClick("/admin/leads");
+                                  }}
                                   className="flex items-center justify-between px-4 py-3 hover:bg-[#F4F8F8]"
                                 >
                                   <div>
@@ -557,12 +611,14 @@ export function DashboardShell({
             </header>
           </div>
 
-          <main className="w-full min-w-0 pb-24 lg:pb-6">{children}</main>
+          <main className="w-full min-w-0 pb-24 lg:pb-6">
+            {isNavigating ? <PageTransitionSkeleton /> : children}
+          </main>
         </div>
       </div>
 
       {searchOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-[#101A1A]/45 backdrop-blur-[2px]">
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-[#101A1A]/50">
           <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl overflow-hidden">
             <div className="flex items-center gap-2.5 px-4 py-3.5 border-b border-[#EEF3F3]">
               <Search className="h-4 w-4 text-[#016563]" />
@@ -596,6 +652,7 @@ export function DashboardShell({
                       onClick={() => {
                         setSearchOpen(false);
                         setSearchQuery("");
+                        handleNavClick(item.href);
                         router.push(item.href);
                       }}
                       className="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm text-[#101A1A] hover:bg-[#E7F3F2] hover:text-[#016563] transition-colors cursor-pointer"
@@ -617,16 +674,17 @@ export function DashboardShell({
       {mobileBarItems.length > 1 && (
         <nav
           aria-label="Mobile quick navigation"
-          className="lg:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white/95 backdrop-blur-md px-2 py-1.5 surface-card ring-1 ring-[#E4EBEB]"
+          className="lg:hidden fixed bottom-3 inset-x-3 z-40 rounded-2xl bg-white px-2 py-1.5 surface-card ring-1 ring-[#E4EBEB]"
         >
           <div className="grid grid-cols-5 gap-1">
             {mobileBarItems.map((item) => {
-              const active = pathname === item.href;
+              const active = activeHref === item.href;
               const Icon = item.icon;
               return (
                 <Link
                   key={item.href}
                   href={item.href}
+                  onClick={() => handleNavClick(item.href)}
                   className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors ${
                     active
                       ? "text-[#016563] bg-[#E7F3F2] font-semibold"

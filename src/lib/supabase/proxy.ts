@@ -38,9 +38,8 @@ export async function updateSession(request: NextRequest) {
           }
      );
 
-     const {
-          data: { user },
-     } = await supabase.auth.getUser();
+     const { data } = await supabase.auth.getClaims();
+     const claims = data?.claims;
 
      const pathname = request.nextUrl.pathname;
      const isPublicApi =
@@ -54,7 +53,7 @@ export async function updateSession(request: NextRequest) {
           pathname.startsWith('/twitter-image') ||
           isPublicApi;
 
-     if (!user && !isPublicRoute) {
+     if (!claims && !isPublicRoute) {
           if (pathname.startsWith('/api/')) {
                return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
           }

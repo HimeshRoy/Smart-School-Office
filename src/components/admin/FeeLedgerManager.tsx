@@ -6,6 +6,8 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   IndianRupee,
   Loader2,
@@ -48,6 +50,8 @@ export interface FeeStudentOption {
   name: string;
   class_section: string;
 }
+
+const PAGE_SIZE = 25;
 
 function formatInr(amount: number) {
   return `₹${Number(amount).toLocaleString("en-IN")}`;
@@ -110,21 +114,19 @@ export function FeeLedgerManager({
   const [search, setSearch] = useState("");
   const [classFilter, setClassFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | FeeStatus>("ALL");
+  const [page, setPage] = useState(1);
   const [runningCron, setRunningCron] = useState(false);
 
-  // Per-row inline payment inputs & loading state
   const [payInputs, setPayInputs] = useState<Record<string, string>>({});
-  const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [busyRowIds, setBusyRowIds] = useState<Set<string>>(() => new Set());
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
-  // Inline +/- fee amount adjuster
   const [adjusting, setAdjusting] = useState<{
     feeId: string;
     mode: "add" | "remove";
     amount: string;
   } | null>(null);
 
-  // Centered Assign Fee Modal
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignMode, setAssignMode] = useState<"bulk_class" | "single">(
     "bulk_class",
@@ -132,11 +134,44 @@ export function FeeLedgerManager({
   const [termName, setTermName] = useState("Term 2 Tuition Fee (2026-27)");
   const [amount, setAmount] = useState("12500");
   const [targetClass, setTargetClass] = useState(sortedClasses[0] || "ALL");
-  const [selectedStudentId, setSelectedStudentId] = useState(
-    sortedStudents[0]?.id || "",
+  const [selectedStudentId, setSelectedStudentId] = useState("");
+  const [singleClassFilter, setSingleClassFilter] = useState("ALL");
+  const [singleStudentSearch, setSingleStudentSearch] = useState("");
+
+  const filteredSingleStudents = useMemo(() => {
+    const q = singleStudentSearch.trim().toLowerCase();
+    return sortedStudents.filter((s) => {
+      if (
+        singleClassFilter !== "ALL" &&
+        s.class_section !== singleClassFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.roll_no.toLowerCase().includes(q) ||
+        s.class_section.toLowerCase().includes(q)
+      );
+    });
+  }, [sortedStudents, singleClassFilter, singleStudentSearch]);
+
+  const selectedSingleStudent = useMemo(
+    () => sortedStudents.find((s) => s.id === selectedStudentId) ?? null,
+    [sortedStudents, selectedStudentId],
   );
+
   const [dueDate, setDueDate] = useState(getDefaultDueDate);
   const [creating, setCreating] = useState(false);
+
+  function setRowBusy(feeId: string, busy: boolean) {
+    setBusyRowIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(feeId);
+      else next.delete(feeId);
+      return next;
+    });
+  }
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -185,6 +220,15 @@ export function FeeLedgerManager({
     });
   }, [fees, search, classFilter, statusFilter]);
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginated = useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage],
+  );
+  const rangeStart = filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const rangeEnd = Math.min(safePage * PAGE_SIZE, filtered.length);
+
   async function refreshFees() {
     const res = await fetch("/api/fees");
     const data = await res.json();
@@ -212,6 +256,8 @@ export function FeeLedgerManager({
   }
 
   async function handleInlinePay(fee: FeeLedgerRow) {
+    if (busyRowIds.has(fee.id)) return;
+
     const balanceLeft = Math.max(
       0,
       Number((Number(fee.total_due) - Number(fee.paid_amount)).toFixed(2)),
@@ -230,10 +276,33 @@ export function FeeLedgerManager({
       return;
     }
 
-    setBusyRowId(fee.id);
+    const previousRow = fee;
+    const optimisticPaid = Number(
+      (Number(fee.paid_amount) + paymentAmount).toFixed(2),
+    );
+    const optimisticBalance = Math.max(
+      0,
+      Number((Number(fee.total_due) - optimisticPaid).toFixed(2)),
+    );
+    const optimisticStatus: FeeStatus =
+      optimisticBalance <= 0 ? "Paid" : "Partial";
+    const optimisticPaidAt = new Date().toISOString();
+
+    setRowBusy(fee.id, true);
     setDeleteConfirmId(null);
-    const toastId = toast.loading(
-      `Recording ${formatInr(paymentAmount)} for ${fee.students.name}...`,
+    clearRowPayInput(fee.id);
+    setFees((prev) =>
+      prev.map((row) =>
+        row.id === fee.id
+          ? {
+              ...row,
+              paid_amount: optimisticPaid,
+              status: optimisticStatus,
+              paid_at: optimisticPaidAt,
+              receipt_pdf_url: null,
+            }
+          : row,
+      ),
     );
 
     try {
@@ -247,27 +316,45 @@ export function FeeLedgerManager({
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Failed to record payment.", { id: toastId });
+        setFees((prev) =>
+          prev.map((row) => (row.id === fee.id ? previousRow : row)),
+        );
+        toast.error(data.error || "Failed to record payment.");
         return;
       }
 
-      clearRowPayInput(fee.id);
-      await refreshFees();
+      setFees((prev) =>
+        prev.map((row) =>
+          row.id === fee.id
+            ? {
+                ...row,
+                paid_amount: Number(data.paid_total),
+                status: data.status as FeeStatus,
+                receipt_no: data.receipt_no,
+                paid_at: data.paid_at || optimisticPaidAt,
+                receipt_pdf_url: null,
+              }
+            : row,
+        ),
+      );
+
       toast.success(
-        `Paid ${formatInr(data.payment_received)} (${data.status} · Due left: ${formatInr(
-          data.balance_left,
-        )}). Receipt ${data.receipt_no} ready.`,
-        { id: toastId },
+        `Paid ${formatInr(data.payment_received)} for ${fee.students.name} (${data.status} · Receipt ${data.receipt_no}).`,
       );
     } catch {
-      toast.error("Network error recording payment.", { id: toastId });
+      setFees((prev) =>
+        prev.map((row) => (row.id === fee.id ? previousRow : row)),
+      );
+      toast.error("Network error recording payment.");
     } finally {
-      setBusyRowId(null);
+      setRowBusy(fee.id, false);
     }
   }
 
   async function handleApplyFeeDelta(fee: FeeLedgerRow) {
-    if (!adjusting || adjusting.feeId !== fee.id) return;
+    if (!adjusting || adjusting.feeId !== fee.id || busyRowIds.has(fee.id)) {
+      return;
+    }
 
     const delta = Number(adjusting.amount);
     if (!Number.isFinite(delta) || delta <= 0) {
@@ -277,8 +364,9 @@ export function FeeLedgerManager({
 
     const currentTotal = Number(fee.total_due);
     const currentPaid = Number(fee.paid_amount);
+    const mode = adjusting.mode;
     const nextTotal =
-      adjusting.mode === "add"
+      mode === "add"
         ? Number((currentTotal + delta).toFixed(2))
         : Number((currentTotal - delta).toFixed(2));
 
@@ -293,10 +381,31 @@ export function FeeLedgerManager({
       return;
     }
 
-    setBusyRowId(fee.id);
-    const verb = adjusting.mode === "add" ? "Adding" : "Removing";
-    const toastId = toast.loading(
-      `${verb} ${formatInr(delta)} on ${fee.students.name}'s fee...`,
+    const previousRow = fee;
+    const today = new Date().toISOString().slice(0, 10);
+    const optimisticStatus: FeeStatus =
+      currentPaid >= nextTotal
+        ? "Paid"
+        : currentPaid > 0
+          ? "Partial"
+          : fee.due_date < today
+            ? "Overdue"
+            : "Pending";
+
+    setRowBusy(fee.id, true);
+    setAdjusting(null);
+    clearRowPayInput(fee.id);
+    setFees((prev) =>
+      prev.map((row) =>
+        row.id === fee.id
+          ? {
+              ...row,
+              total_due: nextTotal,
+              status: optimisticStatus,
+              receipt_pdf_url: null,
+            }
+          : row,
+      ),
     );
 
     try {
@@ -312,53 +421,69 @@ export function FeeLedgerManager({
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Could not adjust fee amount.", {
-          id: toastId,
-        });
+        setFees((prev) =>
+          prev.map((row) => (row.id === fee.id ? previousRow : row)),
+        );
+        toast.error(data.error || "Could not adjust fee amount.");
         return;
       }
 
-      setAdjusting(null);
-      clearRowPayInput(fee.id);
-      await refreshFees();
+      setFees((prev) =>
+        prev.map((row) =>
+          row.id === fee.id
+            ? {
+                ...row,
+                total_due: Number(data.total_due),
+                paid_amount: Number(data.paid_amount),
+                status: data.status as FeeStatus,
+                receipt_no: data.receipt_no,
+                paid_at: data.paid_at,
+                receipt_pdf_url: null,
+              }
+            : row,
+        ),
+      );
+
       toast.success(
-        `${
-          adjusting.mode === "add" ? "Added" : "Removed"
-        } ${formatInr(delta)} · New total: ${formatInr(nextTotal)} (${data.status}).`,
-        { id: toastId },
+        `${mode === "add" ? "Added" : "Removed"} ${formatInr(delta)} · New total: ${formatInr(nextTotal)} (${data.status}).`,
       );
     } catch {
-      toast.error("Network error adjusting fee amount.", { id: toastId });
+      setFees((prev) =>
+        prev.map((row) => (row.id === fee.id ? previousRow : row)),
+      );
+      toast.error("Network error adjusting fee amount.");
     } finally {
-      setBusyRowId(null);
+      setRowBusy(fee.id, false);
     }
   }
 
   async function handleDeleteUnpaid(fee: FeeLedgerRow) {
+    if (busyRowIds.has(fee.id)) return;
     if (deleteConfirmId !== fee.id) {
       setDeleteConfirmId(fee.id);
       return;
     }
 
-    setBusyRowId(fee.id);
-    const toastId = toast.loading(`Removing fee for ${fee.students.name}...`);
+    const previousFees = fees;
+    setRowBusy(fee.id, true);
+    setDeleteConfirmId(null);
+    setFees((prev) => prev.filter((row) => row.id !== fee.id));
+
     try {
       const res = await fetch(`/api/fees/${fee.id}`, { method: "DELETE" });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Failed to remove fee record.", {
-          id: toastId,
-        });
+        setFees(previousFees);
+        toast.error(data.error || "Failed to remove fee record.");
         return;
       }
 
-      setDeleteConfirmId(null);
-      await refreshFees();
-      toast.success("Unpaid fee record removed.", { id: toastId });
+      toast.success(`Removed unpaid fee for ${fee.students.name}.`);
     } catch {
-      toast.error("Network error removing fee record.", { id: toastId });
+      setFees(previousFees);
+      toast.error("Network error removing fee record.");
     } finally {
-      setBusyRowId(null);
+      setRowBusy(fee.id, false);
     }
   }
 
@@ -461,7 +586,6 @@ export function FeeLedgerManager({
 
   return (
     <div className="space-y-5 min-w-0">
-      {/* Header & Action Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
         <div className="min-w-0">
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#101A1A]">
@@ -478,7 +602,7 @@ export function FeeLedgerManager({
             type="button"
             disabled={runningCron}
             onClick={() => handleRunReminders(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-[#F3F7F7] px-3.5 py-2.5 text-xs font-semibold text-[#556666] surface-card transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#556666] clay-card clay-card-hover cursor-pointer disabled:opacity-50"
           >
             {runningCron ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#016563]" />
@@ -492,7 +616,7 @@ export function FeeLedgerManager({
             type="button"
             disabled={runningCron}
             onClick={() => handleRunReminders(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#E7F3F2] hover:bg-[#D8ECEB] px-3.5 py-2.5 text-xs font-semibold text-[#016563] transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl clay-tile px-3.5 py-2.5 text-xs font-semibold text-[#016563] cursor-pointer disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
             <span>Remind All Unpaid</span>
@@ -509,14 +633,13 @@ export function FeeLedgerManager({
         </div>
       </div>
 
-      {/* 4 Borderless KPI Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
+        <div className="rounded-[22px] clay-card p-4 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
               Total Billed
             </p>
-            <span className="h-8 w-8 rounded-xl bg-[#F2F6F6] text-[#556666] flex items-center justify-center shrink-0">
+            <span className="h-8 w-8 rounded-xl clay-tile text-[#556666] flex items-center justify-center shrink-0">
               <Wallet className="h-4 w-4" />
             </span>
           </div>
@@ -528,7 +651,7 @@ export function FeeLedgerManager({
           </p>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
+        <div className="rounded-[22px] clay-card p-4 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
               Collected
@@ -545,7 +668,7 @@ export function FeeLedgerManager({
           </p>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
+        <div className="rounded-[22px] clay-card p-4 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
               Balance Due Left
@@ -562,7 +685,7 @@ export function FeeLedgerManager({
           </p>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
+        <div className="rounded-[22px] clay-card p-4 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
               Partial / Overdue
@@ -582,16 +705,17 @@ export function FeeLedgerManager({
         </div>
       </section>
 
-      {/* Main Ledger Card */}
-      <section className="rounded-[22px] surface-card overflow-hidden">
-        {/* Search + Class & Status Toolbar */}
+      <section className="rounded-[24px] clay-card overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-[#EEF3F3] flex flex-col lg:flex-row gap-3 lg:items-center lg:justify-between">
           <div className="relative flex-1 max-w-md">
             <Search className="h-4 w-4 text-[#839494] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               placeholder="Search student, roll no, term, or receipt..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
               className="w-full rounded-xl bg-[#F4F7F7] focus:bg-white border border-transparent focus:border-[#016563] pl-10 pr-4 py-2.5 text-sm text-[#101A1A] placeholder:text-[#839494] focus:outline-none focus:ring-3 focus:ring-[#016563]/12 transition"
             />
           </div>
@@ -599,7 +723,10 @@ export function FeeLedgerManager({
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
+              onChange={(e) => {
+                setClassFilter(e.target.value);
+                setPage(1);
+              }}
               aria-label="Filter by class"
               className="rounded-xl bg-[#F4F7F7] hover:bg-[#E9F0F0] px-3 py-2 text-xs font-semibold text-[#101A1A] focus:outline-none cursor-pointer"
             >
@@ -611,16 +738,19 @@ export function FeeLedgerManager({
               ))}
             </select>
 
-            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F4F7F7] p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl clay-inset p-1">
               {(["ALL", "Pending", "Partial", "Overdue", "Paid"] as const).map(
                 (st) => (
                   <button
                     key={st}
                     type="button"
-                    onClick={() => setStatusFilter(st)}
+                    onClick={() => {
+                      setStatusFilter(st);
+                      setPage(1);
+                    }}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
                       statusFilter === st
-                        ? "bg-[#016563] text-white shadow-2xs"
+                        ? "clay-pill-brand text-white"
                         : "text-[#556666] hover:text-[#101A1A]"
                     }`}
                   >
@@ -632,7 +762,6 @@ export function FeeLedgerManager({
           </div>
         </div>
 
-        {/* Empty State */}
         {filtered.length === 0 ? (
           <div className="px-6 py-14 text-center flex flex-col items-center gap-3">
             <div className="h-12 w-12 rounded-2xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center">
@@ -663,7 +792,6 @@ export function FeeLedgerManager({
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
             <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-[#F6F9F9] text-[11px] font-semibold uppercase tracking-wider text-[#647474]">
@@ -680,7 +808,7 @@ export function FeeLedgerManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF3F3]">
-                  {filtered.map((fee) => {
+                  {paginated.map((fee) => {
                     const balanceLeft = Math.max(
                       0,
                       Number(
@@ -690,7 +818,7 @@ export function FeeLedgerManager({
                       ),
                     );
                     const hasAnyPayment = Number(fee.paid_amount) > 0;
-                    const isRowBusy = busyRowId === fee.id;
+                    const isRowBusy = busyRowIds.has(fee.id);
                     const isAdjustingThis = adjusting?.feeId === fee.id;
                     const payInputVal =
                       payInputs[fee.id] ?? String(balanceLeft);
@@ -700,7 +828,6 @@ export function FeeLedgerManager({
                         key={fee.id}
                         className="hover:bg-[#F7FAFA] transition-colors"
                       >
-                        {/* Student */}
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
                             <span className="h-8 w-8 rounded-full bg-[#E7F3F2] text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
@@ -718,7 +845,6 @@ export function FeeLedgerManager({
                           </div>
                         </td>
 
-                        {/* Term & Due */}
                         <td className="px-4 py-3.5">
                           <p className="font-medium text-[#101A1A] truncate max-w-[200px]">
                             {fee.term_name}
@@ -728,7 +854,6 @@ export function FeeLedgerManager({
                           </p>
                         </td>
 
-                        {/* Direct +/- Total Fee Adjuster */}
                         <td className="px-4 py-3.5 text-right">
                           {isAdjustingThis ? (
                             <div className="inline-flex items-center gap-1 rounded-xl bg-[#F2F7F7] p-1 ring-1 ring-[#016563]/30">
@@ -823,17 +948,14 @@ export function FeeLedgerManager({
                           )}
                         </td>
 
-                        {/* Paid */}
                         <td className="px-4 py-3.5 text-right font-mono font-semibold text-[#016563]">
                           {formatInr(fee.paid_amount)}
                         </td>
 
-                        {/* Due Left */}
                         <td className="px-4 py-3.5 text-right font-mono font-bold text-[#B87D14]">
                           {formatInr(balanceLeft)}
                         </td>
 
-                        {/* Status */}
                         <td className="px-4 py-3.5">
                           <span
                             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${statusBadge(
@@ -847,7 +969,6 @@ export function FeeLedgerManager({
                           </span>
                         </td>
 
-                        {/* Inline Pay Amount + Pay Button + PDF */}
                         <td className="px-5 py-3.5">
                           <div className="flex items-center justify-end gap-1.5">
                             {balanceLeft > 0 && (
@@ -933,9 +1054,8 @@ export function FeeLedgerManager({
               </table>
             </div>
 
-            {/* Mobile & Tablet Card List */}
             <div className="lg:hidden divide-y divide-[#EEF3F3]">
-              {filtered.map((fee) => {
+              {paginated.map((fee) => {
                 const balanceLeft = Math.max(
                   0,
                   Number(
@@ -945,7 +1065,7 @@ export function FeeLedgerManager({
                   ),
                 );
                 const hasAnyPayment = Number(fee.paid_amount) > 0;
-                const isRowBusy = busyRowId === fee.id;
+                const isRowBusy = busyRowIds.has(fee.id);
                 const isAdjustingThis = adjusting?.feeId === fee.id;
                 const payInputVal = payInputs[fee.id] ?? String(balanceLeft);
 
@@ -974,7 +1094,6 @@ export function FeeLedgerManager({
                       </span>
                     </div>
 
-                    {/* Total (+/-) | Paid | Due Left */}
                     <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[#F6F9F9] p-3 text-center">
                       <div>
                         <p className="text-[10px] text-[#7C8C8C]">Total Fee</p>
@@ -1028,7 +1147,6 @@ export function FeeLedgerManager({
                       </div>
                     </div>
 
-                    {/* Inline +/- Adjust Bar (Mobile) */}
                     {isAdjustingThis && (
                       <div className="flex items-center gap-2 rounded-xl bg-[#EFF6F6] p-2 ring-1 ring-[#016563]/30">
                         <span
@@ -1073,7 +1191,6 @@ export function FeeLedgerManager({
                       </div>
                     )}
 
-                    {/* Inline Quick Pay + PDF Row (Mobile) */}
                     <div className="flex items-center gap-2">
                       {balanceLeft > 0 && (
                         <div className="flex-1 flex items-center rounded-xl bg-[#F3F7F7] p-1 ring-1 ring-[#DCE4E4] focus-within:ring-[#016563] focus-within:bg-white">
@@ -1137,17 +1254,54 @@ export function FeeLedgerManager({
                 );
               })}
             </div>
+
+            {filtered.length > PAGE_SIZE && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-t border-[#EEF3F3] bg-[#FAFDFD]">
+                <p className="text-xs text-[#556666] tabular-nums">
+                  Showing{" "}
+                  <strong className="text-[#101A1A]">{rangeStart}</strong>–
+                  <strong className="text-[#101A1A]">{rangeEnd}</strong> of{" "}
+                  <strong className="text-[#101A1A]">{filtered.length}</strong>{" "}
+                  records
+                </p>
+
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage(safePage - 1)}
+                    className="inline-flex items-center gap-1 rounded-xl clay-tile disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+
+                  <span className="px-2.5 text-xs font-mono font-semibold text-[#101A1A] tabular-nums">
+                    {safePage} / {totalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage(safePage + 1)}
+                    className="inline-flex items-center gap-1 rounded-xl clay-tile disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>
 
-      {/* CENTERED MODAL: Assign Fee (Bulk Class or Single Student) */}
       {assignOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="assign-fee-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50"
           onClick={() => setAssignOpen(false)}
         >
           <div
@@ -1183,7 +1337,7 @@ export function FeeLedgerManager({
 
             <form onSubmit={handleAssignFee} className="flex flex-col min-h-0">
               <div className="p-6 space-y-4 overflow-y-auto">
-                <div className="grid grid-cols-2 rounded-xl bg-[#F2F6F6] p-1">
+                <div className="grid grid-cols-2 rounded-xl clay-inset p-1">
                   <button
                     type="button"
                     onClick={() => setAssignMode("bulk_class")}
@@ -1243,22 +1397,155 @@ export function FeeLedgerManager({
                       ))}
                     </select>
                   ) : (
-                    <select
-                      required
-                      value={selectedStudentId}
-                      onChange={(e) => setSelectedStudentId(e.target.value)}
-                      className="w-full rounded-xl border border-[#CBD6D6] bg-white px-3.5 py-2.5 text-sm text-[#101A1A] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14"
-                    >
-                      {sortedStudents.length === 0 ? (
-                        <option value="">No students available</option>
-                      ) : (
-                        sortedStudents.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            Class {s.class_section} · #{s.roll_no} — {s.name}
-                          </option>
-                        ))
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <select
+                          value={singleClassFilter}
+                          aria-label="Filter student picker by class"
+                          onChange={(e) => {
+                            const nextCls = e.target.value;
+                            setSingleClassFilter(nextCls);
+                            if (
+                              nextCls !== "ALL" &&
+                              selectedSingleStudent &&
+                              selectedSingleStudent.class_section !== nextCls
+                            ) {
+                              setSelectedStudentId("");
+                            }
+                          }}
+                          className="sm:col-span-5 rounded-xl border border-[#CBD6D6] bg-white px-3 py-2 text-xs font-semibold text-[#101A1A] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14 cursor-pointer"
+                        >
+                          <option value="ALL">All Classes</option>
+                          {sortedClasses.map((c) => (
+                            <option key={c} value={c}>
+                              Class {c}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="relative sm:col-span-7">
+                          <Search className="h-3.5 w-3.5 text-[#839494] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={singleStudentSearch}
+                            onChange={(e) =>
+                              setSingleStudentSearch(e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                if (filteredSingleStudents.length === 1) {
+                                  setSelectedStudentId(
+                                    filteredSingleStudents[0].id,
+                                  );
+                                }
+                              }
+                            }}
+                            placeholder="Search name or roll no..."
+                            className="w-full rounded-xl border border-[#CBD6D6] bg-white pl-8 pr-8 py-2 text-xs text-[#101A1A] placeholder:text-[#8E9E9E] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14"
+                          />
+                          {singleStudentSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setSingleStudentSearch("")}
+                              aria-label="Clear student search"
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#839494] hover:text-[#101A1A] cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {selectedSingleStudent && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E7F3F2] border border-[#BBDAD8] px-3 py-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="h-7 w-7 rounded-full bg-[#016563] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                              {getInitials(selectedSingleStudent.name)}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#014645] truncate">
+                                {selectedSingleStudent.name}
+                              </p>
+                              <p className="text-[11px] text-[#016563]">
+                                Class {selectedSingleStudent.class_section} ·
+                                Roll #{selectedSingleStudent.roll_no}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedStudentId("")}
+                            aria-label="Clear selected student"
+                            className="p-1 rounded-lg text-[#016563] hover:bg-white/70 cursor-pointer shrink-0"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
-                    </select>
+
+                      <div className="rounded-xl border border-[#DCE5E5] bg-[#FAFDFD] overflow-hidden">
+                        <div className="px-3 py-1.5 border-b border-[#EBF1F1] flex items-center justify-between text-[11px] text-[#647474]">
+                          <span>
+                            {filteredSingleStudents.length} student(s) found
+                          </span>
+                          {filteredSingleStudents.length > 50 && (
+                            <span className="text-[#016563] font-medium">
+                              Showing first 50
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto divide-y divide-[#EEF3F3]">
+                          {filteredSingleStudents.length === 0 ? (
+                            <p className="px-3 py-6 text-center text-xs text-[#7C8C8C]">
+                              No matching students found. Try another class or
+                              search term.
+                            </p>
+                          ) : (
+                            filteredSingleStudents.slice(0, 50).map((s) => {
+                              const isSelected = s.id === selectedStudentId;
+                              return (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => setSelectedStudentId(s.id)}
+                                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? "bg-[#E7F3F2] text-[#014C4A]"
+                                      : "bg-white hover:bg-[#F3F8F8] text-[#101A1A]"
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                      className={`h-7 w-7 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? "bg-[#016563] text-white"
+                                          : "bg-[#EEF4F4] text-[#016563]"
+                                      }`}
+                                    >
+                                      {getInitials(s.name)}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold truncate">
+                                        {s.name}
+                                      </p>
+                                      <p className="text-[11px] text-[#647474] font-mono">
+                                        Class {s.class_section} · Roll #
+                                        {s.roll_no}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {isSelected && (
+                                    <Check className="h-4 w-4 text-[#016563] shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
 

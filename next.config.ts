@@ -24,6 +24,13 @@ const PRIVATE_NOINDEX_HEADER = [
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["@react-pdf/renderer"],
+  experimental: {
+    staleTimes: {
+      dynamic: 30,
+      static: 300,
+    },
+    optimizePackageImports: ["lucide-react", "recharts"],
+  },
   turbopack: {
     rules: {
       "*.css": {

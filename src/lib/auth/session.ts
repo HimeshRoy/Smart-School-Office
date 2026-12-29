@@ -1,5 +1,8 @@
+import { cache } from 'react';
+import { unstable_cache } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import type { AppUser, AuthContext, School, UserRole } from '@/types/database';
 
 export function getRoleHomePath(role: UserRole): string {
@@ -13,38 +16,57 @@ export function getRoleHomePath(role: UserRole): string {
      }
 }
 
-export async function getAuthContext(): Promise<AuthContext | null> {
+const getCachedProfileAndSchool = unstable_cache(
+     async (userId: string): Promise<AuthContext | null> => {
+          const adminSupabase = createAdminClient();
+          const { data: profile, error } = await adminSupabase
+               .from('users')
+               .select(
+                    'id, school_id, role, full_name, email, assigned_class, created_at, schools!inner(*)'
+               )
+               .eq('id', userId)
+               .single();
+
+          if (error || !profile) return null;
+
+          const rawSchool = Array.isArray(profile.schools)
+               ? profile.schools[0]
+               : profile.schools;
+
+          if (!rawSchool) return null;
+
+          const user: AppUser = {
+               id: profile.id,
+               school_id: profile.school_id,
+               role: profile.role as UserRole,
+               full_name: profile.full_name,
+               email: profile.email,
+               assigned_class: profile.assigned_class,
+               created_at: profile.created_at,
+          };
+
+          return {
+               user,
+               school: rawSchool as School,
+          };
+     },
+     ['auth-profile-school'],
+     { revalidate: 30 }
+);
+
+export const getAuthContext = cache(async (): Promise<AuthContext | null> => {
      const supabase = await createClient();
-     const {
-          data: { user: authUser },
-          error: authError,
-     } = await supabase.auth.getUser();
+     const { data, error } = await supabase.auth.getClaims();
+     const userId = data?.claims?.sub;
 
-     if (authError || !authUser) return null;
+     if (error || !userId) return null;
 
-     const { data: profile, error: profileError } = await supabase
-          .from('users')
-          .select('id, school_id, role, full_name, email, assigned_class, created_at')
-          .eq('id', authUser.id)
-          .single();
+     return await getCachedProfileAndSchool(userId);
+});
 
-     if (profileError || !profile) return null;
-
-     const { data: school, error: schoolError } = await supabase
-          .from('schools')
-          .select('*')
-          .eq('id', profile.school_id)
-          .single();
-
-     if (schoolError || !school) return null;
-
-     return {
-          user: profile as AppUser,
-          school: school as School,
-     };
-}
-
-export async function requireAuth(allowedRoles?: UserRole[]): Promise<AuthContext> {
+export async function requireAuth(
+     allowedRoles?: UserRole[]
+): Promise<AuthContext> {
      const ctx = await getAuthContext();
      if (!ctx) {
           redirect('/login');

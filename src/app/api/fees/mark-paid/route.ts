@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireApiRole } from '@/lib/auth/api-guard';
 import { renderReceiptPdfBuffer } from '@/lib/pdf/ReceiptPDF';
@@ -31,45 +31,35 @@ export async function POST(request: Request) {
 
      const adminSupabase = createAdminClient();
 
-     const [feeRes, ayRes] = await Promise.all([
-          adminSupabase
-               .from('fee_ledger')
-               .select(
-                    `
-        id,
-        term_name,
-        total_due,
-        paid_amount,
-        due_date,
-        status,
-        receipt_no,
-        students!inner (
-          admission_no,
-          roll_no,
-          name,
-          class_section,
-          parent_name,
-          parent_whatsapp
-        )
-      `
-               )
-               .eq('id', parsed.data.fee_id)
-               .eq('school_id', auth.school.id)
-               .single(),
-          adminSupabase
-               .from('academic_years')
-               .select('name')
-               .eq('school_id', auth.school.id)
-               .eq('is_active', true)
-               .limit(1)
-               .single(),
-     ]);
+     const { data: fee, error: feeErr } = await adminSupabase
+          .from('fee_ledger')
+          .select(
+               `
+      id,
+      term_name,
+      total_due,
+      paid_amount,
+      due_date,
+      status,
+      receipt_no,
+      students!inner (
+        admission_no,
+        roll_no,
+        name,
+        class_section,
+        parent_name,
+        parent_whatsapp
+      )
+    `
+          )
+          .eq('id', parsed.data.fee_id)
+          .eq('school_id', auth.school.id)
+          .single();
 
-     if (feeRes.error || !feeRes.data) {
+     if (feeErr || !fee) {
           return NextResponse.json({ error: 'Fee record not found.' }, { status: 404 });
      }
 
-     const fee = feeRes.data;
      const totalDue = Number(fee.total_due);
      const currentPaid = Number(fee.paid_amount);
      const remainingBefore = Number(Math.max(0, totalDue - currentPaid).toFixed(2));
@@ -106,40 +96,6 @@ export async function POST(request: Request) {
           fee.receipt_no ||
           `REC-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-     const pdfBuffer = await renderReceiptPdfBuffer({
-          receiptNo,
-          paidAt: paidDateLabel,
-          schoolName: auth.school.name,
-          schoolAddress: auth.school.address || 'Main Campus',
-          studentName: student.name,
-          admissionNo: student.admission_no ?? null,
-          rollNo: student.roll_no,
-          classSection: student.class_section,
-          parentName: student.parent_name,
-          parentWhatsApp: student.parent_whatsapp,
-          termName: fee.term_name,
-          totalDue,
-          paidAmount: newPaidTotal,
-          latestPayment: paymentNow,
-          dueDate: fee.due_date,
-          session: ayRes.data?.name ?? undefined,
-     });
-
-     const storagePath = `${auth.school.id}/receipts/${receiptNo}_${Date.now()}.pdf`;
-     const { error: uploadErr } = await adminSupabase.storage
-          .from('school-files')
-          .upload(storagePath, pdfBuffer, {
-               contentType: 'application/pdf',
-               upsert: true,
-          });
-
-     if (uploadErr) {
-          return NextResponse.json(
-               { error: `Failed to store receipt PDF: ${uploadErr.message}` },
-               { status: 500 }
-          );
-     }
-
      const { error: updateErr } = await adminSupabase
           .from('fee_ledger')
           .update({
@@ -147,7 +103,7 @@ export async function POST(request: Request) {
                status: newStatus,
                paid_at: paidAtIso,
                receipt_no: receiptNo,
-               receipt_pdf_url: storagePath,
+               receipt_pdf_url: null,
           })
           .eq('id', fee.id)
           .eq('school_id', auth.school.id);
@@ -156,24 +112,82 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: updateErr.message }, { status: 500 });
      }
 
-     const { data: signed } = await adminSupabase.storage
-          .from('school-files')
-          .createSignedUrl(storagePath, 86400);
+     const schoolId = auth.school.id;
+     const schoolName = auth.school.name;
+     const schoolAddress = auth.school.address || 'Main Campus';
+     const waPhoneId = auth.school.wa_phone_id;
 
-     const waResult = await sendWhatsAppTemplate({
-          to: student.parent_whatsapp,
-          templateName: 'fee_payment_receipt',
-          bodyParams: [
-               student.parent_name,
-               student.name,
-               fee.term_name,
-               `Rs. ${paymentNow.toLocaleString('en-IN')} (Balance: Rs. ${balanceAfter.toLocaleString('en-IN')})`,
-               receiptNo,
-               auth.school.name,
-          ],
-          documentUrl: signed?.signedUrl,
-          documentFilename: `${receiptNo}.pdf`,
-          phoneNumberId: auth.school.wa_phone_id,
+     after(async () => {
+          try {
+               const bgSupabase = createAdminClient();
+               const { data: ay } = await bgSupabase
+                    .from('academic_years')
+                    .select('name')
+                    .eq('school_id', schoolId)
+                    .eq('is_active', true)
+                    .limit(1)
+                    .maybeSingle();
+
+               const pdfBuffer = await renderReceiptPdfBuffer({
+                    receiptNo,
+                    paidAt: paidDateLabel,
+                    schoolName,
+                    schoolAddress,
+                    studentName: student.name,
+                    admissionNo: student.admission_no ?? null,
+                    rollNo: student.roll_no,
+                    classSection: student.class_section,
+                    parentName: student.parent_name,
+                    parentWhatsApp: student.parent_whatsapp,
+                    termName: fee.term_name,
+                    totalDue,
+                    paidAmount: newPaidTotal,
+                    latestPayment: paymentNow,
+                    dueDate: fee.due_date,
+                    session: ay?.name ?? undefined,
+               });
+
+               const storagePath = `${schoolId}/receipts/${receiptNo}_${Date.now()}.pdf`;
+               const { error: uploadErr } = await bgSupabase.storage
+                    .from('school-files')
+                    .upload(storagePath, pdfBuffer, {
+                         contentType: 'application/pdf',
+                         upsert: true,
+                    });
+
+               let signedUrl: string | undefined;
+               if (!uploadErr) {
+                    await bgSupabase
+                         .from('fee_ledger')
+                         .update({ receipt_pdf_url: storagePath })
+                         .eq('id', fee.id)
+                         .eq('school_id', schoolId)
+                         .eq('paid_at', paidAtIso);
+
+                    const { data: signed } = await bgSupabase.storage
+                         .from('school-files')
+                         .createSignedUrl(storagePath, 86400);
+                    signedUrl = signed?.signedUrl;
+               }
+
+               await sendWhatsAppTemplate({
+                    to: student.parent_whatsapp,
+                    templateName: 'fee_payment_receipt',
+                    bodyParams: [
+                         student.parent_name,
+                         student.name,
+                         fee.term_name,
+                         `Rs. ${paymentNow.toLocaleString('en-IN')} (Balance: Rs. ${balanceAfter.toLocaleString('en-IN')})`,
+                         receiptNo,
+                         schoolName,
+                    ],
+                    documentUrl: signedUrl,
+                    documentFilename: `${receiptNo}.pdf`,
+                    phoneNumberId: waPhoneId,
+               });
+          } catch (err) {
+               console.error('[mark-paid background receipt/WA error]', err);
+          }
      });
 
      return NextResponse.json({
@@ -183,7 +197,7 @@ export async function POST(request: Request) {
           paid_total: newPaidTotal,
           balance_left: balanceAfter,
           receipt_no: receiptNo,
+          paid_at: paidAtIso,
           download_url: `/api/fees/${fee.id}/receipt`,
-          whatsapp: waResult,
      });
 }

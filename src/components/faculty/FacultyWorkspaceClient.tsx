@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Calendar,
   CalendarCheck,
   CheckCircle2,
@@ -14,10 +16,9 @@ import {
   RotateCcw,
   Save,
   Search,
-  TrendingUp,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
+import { PortalHeroBanner } from "@/components/ui/PortalHeroBanner";
 
 export interface FacultyStudentRow {
   id: string;
@@ -33,11 +34,22 @@ export interface StudentAttendanceStat {
   lastStatus: "P" | "A" | null;
 }
 
+type HistoryTierFilter = "all" | "low" | "watch" | "strong";
+
 function toLocalIsoDate(d: Date) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function formatShortDate(iso: string | null) {
+  if (!iso) return "—";
+  const parts = iso.slice(0, 10).split("-");
+  if (parts.length !== 3) return iso;
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 }
 
 function getInitials(name: string) {
@@ -47,6 +59,10 @@ function getInitials(name: string) {
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase())
     .join("");
+}
+
+function serializeIds(ids: Iterable<string>) {
+  return Array.from(ids).sort().join(",");
 }
 
 export function FacultyWorkspaceClient({
@@ -79,22 +95,57 @@ export function FacultyWorkspaceClient({
   const [absentIds, setAbsentIds] = useState<Set<string>>(
     () => new Set(initialDateAbsentIds),
   );
+  const [savedAbsentKey, setSavedAbsentKey] = useState(() =>
+    serializeIds(initialDateAbsentIds),
+  );
   const [loadingDate, setLoadingDate] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [lowOnly, setLowOnly] = useState(false);
+  const [tierFilter, setTierFilter] = useState<HistoryTierFilter>("all");
+  const loadSeqRef = useRef(0);
 
-  // Sync to local browser date on mount if server UTC date differs
   useEffect(() => {
     const localToday = toLocalIsoDate(new Date());
-    if (localToday !== initialDate) {
-      void loadDateAttendance(localToday);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (localToday === initialDate) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const seq = ++loadSeqRef.current;
+      setSelectedDate(localToday);
+      setLoadingDate(true);
+      try {
+        const res = await fetch(
+          `/api/faculty/attendance?date=${encodeURIComponent(localToday)}`,
+          { signal: controller.signal },
+        );
+        const data = await res.json();
+        if (!res.ok || seq !== loadSeqRef.current) return;
+        const nextAbsent: string[] = data.dateAbsentIds ?? [];
+        setStudents(data.students ?? []);
+        setStats(data.stats ?? {});
+        setDateMarked(Boolean(data.dateAlreadyMarked));
+        setAbsentIds(new Set(nextAbsent));
+        setSavedAbsentKey(serializeIds(nextAbsent));
+      } catch {
+        if (!controller.signal.aborted) {
+          toast.error("Could not sync today's attendance.");
+        }
+      } finally {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+          setLoadingDate(false);
+        }
+      }
+    }, 0);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [initialDate]);
 
   async function loadDateAttendance(nextDate: string) {
+    const seq = ++loadSeqRef.current;
     setSelectedDate(nextDate);
     setLoadingDate(true);
     try {
@@ -102,18 +153,25 @@ export function FacultyWorkspaceClient({
         `/api/faculty/attendance?date=${encodeURIComponent(nextDate)}`,
       );
       const data = await res.json();
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok) {
         toast.error(data.error || "Could not load attendance for this date.");
         return;
       }
+      const nextAbsent: string[] = data.dateAbsentIds ?? [];
       setStudents(data.students ?? []);
       setStats(data.stats ?? {});
       setDateMarked(Boolean(data.dateAlreadyMarked));
-      setAbsentIds(new Set(data.dateAbsentIds ?? []));
+      setAbsentIds(new Set(nextAbsent));
+      setSavedAbsentKey(serializeIds(nextAbsent));
     } catch {
-      toast.error("Network error loading date attendance.");
+      if (seq === loadSeqRef.current) {
+        toast.error("Network error loading date attendance.");
+      }
     } finally {
-      setLoadingDate(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingDate(false);
+      }
     }
   }
 
@@ -127,12 +185,13 @@ export function FacultyWorkspaceClient({
   }
 
   async function handleSaveAttendance() {
-    if (students.length === 0) return;
+    if (students.length === 0 || saving) return;
 
     setSaving(true);
-    const presentCount = students.length - absentIds.size;
+    const absentArray = Array.from(absentIds);
+    const presentCount = students.length - absentArray.length;
     const toastId = toast.loading(
-      `Saving Class ${assignedClass} attendance (${presentCount} P · ${absentIds.size} A)...`,
+      `Saving Class ${assignedClass} attendance (${presentCount} P · ${absentArray.length} A)...`,
     );
 
     try {
@@ -141,7 +200,7 @@ export function FacultyWorkspaceClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           date: selectedDate,
-          absent_student_ids: Array.from(absentIds),
+          absent_student_ids: absentArray,
         }),
       });
       const data = await res.json();
@@ -152,13 +211,15 @@ export function FacultyWorkspaceClient({
         return;
       }
 
+      const persistedAbsent: string[] = data.dateAbsentIds ?? absentArray;
       if (data.stats) setStats(data.stats);
       if (data.students) setStudents(data.students);
       setDateMarked(true);
-      setAbsentIds(new Set(data.dateAbsentIds ?? Array.from(absentIds)));
+      setAbsentIds(new Set(persistedAbsent));
+      setSavedAbsentKey(serializeIds(persistedAbsent));
 
       toast.success(
-        `Saved ${selectedDate}: ${data.present_count} Present · ${data.absent_count} Absent.`,
+        `Saved ${formatShortDate(selectedDate)}: ${data.present_count} Present · ${data.absent_count} Absent.`,
         { id: toastId },
       );
     } catch {
@@ -168,10 +229,17 @@ export function FacultyWorkspaceClient({
     }
   }
 
+  const hasUnsavedChanges = useMemo(
+    () => !dateMarked || serializeIds(absentIds) !== savedAbsentKey,
+    [dateMarked, absentIds, savedAbsentKey],
+  );
+
   const kpis = useMemo(() => {
     let totalPresent = 0;
     let totalRecorded = 0;
     let below75Count = 0;
+    let watchCount = 0;
+    let strongCount = 0;
 
     for (const s of students) {
       const st = stats[s.id];
@@ -180,8 +248,11 @@ export function FacultyWorkspaceClient({
       const tot = p + a;
       totalPresent += p;
       totalRecorded += tot;
-      if (tot > 0 && (p / tot) * 100 < 75) {
-        below75Count += 1;
+      if (tot > 0) {
+        const pct = (p / tot) * 100;
+        if (pct < 75) below75Count += 1;
+        else if (pct < 85) watchCount += 1;
+        else strongCount += 1;
       }
     }
 
@@ -190,24 +261,36 @@ export function FacultyWorkspaceClient({
         ? Number(((totalPresent / totalRecorded) * 100).toFixed(1))
         : null;
 
+    const selectedPresent = Math.max(0, students.length - absentIds.size);
+    const selectedPct =
+      students.length > 0
+        ? Math.round((selectedPresent / students.length) * 100)
+        : 0;
+
     return {
       totalStudents: students.length,
-      selectedPresent: Math.max(0, students.length - absentIds.size),
+      selectedPresent,
       selectedAbsent: absentIds.size,
+      selectedPct,
       avgPct,
       below75Count,
+      watchCount,
+      strongCount,
+      trackedCount: below75Count + watchCount + strongCount,
     };
   }, [students, stats, absentIds]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
-      if (activeTab === "history" && lowOnly) {
+      if (activeTab === "history" && tierFilter !== "all") {
         const st = stats[s.id];
         const tot = (st?.present ?? 0) + (st?.absent ?? 0);
-        if (tot === 0 || ((st?.present ?? 0) / tot) * 100 >= 75) {
-          return false;
-        }
+        if (tot === 0) return false;
+        const pct = ((st?.present ?? 0) / tot) * 100;
+        if (tierFilter === "low" && pct >= 75) return false;
+        if (tierFilter === "watch" && (pct < 75 || pct >= 85)) return false;
+        if (tierFilter === "strong" && pct < 85) return false;
       }
       if (!q) return true;
       return (
@@ -216,126 +299,238 @@ export function FacultyWorkspaceClient({
         s.parent_name.toLowerCase().includes(q)
       );
     });
-  }, [students, stats, search, activeTab, lowOnly]);
+  }, [students, stats, search, activeTab, tierFilter]);
 
   return (
     <div className="space-y-5 min-w-0">
-      {/* Header & Quick Faculty Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
-        <div className="min-w-0">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#101A1A]">
-            Class {assignedClass} Workspace
-          </h2>
-          <p className="text-xs sm:text-sm text-[#556666] mt-0.5">
-            {teacherName} · {schoolName} · Tap student names to mark daily roll
-            call directly.
-          </p>
-        </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <PortalHeroBanner
+          className="lg:col-span-8 shadow-[0_18px_36px_-14px_rgba(1,56,55,0.45),inset_0_1.5px_2px_rgba(255,255,255,0.22)]"
+          imageSrc="/images/hero-faculty-classroom.png"
+          imageAlt={`Class ${assignedClass} classroom`}
+          eyebrow={`${schoolName} · Class Teacher Desk`}
+          title={`Class ${assignedClass} Workspace`}
+          subtitle={
+            <>
+              Welcome, <strong className="text-white">{teacherName}</strong> ·{" "}
+              <strong className="text-white">
+                {kpis.totalStudents} students
+              </strong>{" "}
+              assigned · Roll call for{" "}
+              <strong className="text-[#FDE68A]">
+                {formatShortDate(selectedDate)}
+              </strong>{" "}
+              is {dateMarked ? "saved in register." : "ready to mark."}
+            </>
+          }
+          actions={
+            <>
+              <Link
+                href="/faculty/marks"
+                className="inline-flex items-center gap-2 rounded-xl bg-white text-[#016563] hover:bg-[#EBF6F5] px-4 py-2.5 text-xs sm:text-sm font-semibold shadow-[inset_0_-2px_4px_rgba(1,101,99,0.12),0_6px_14px_-4px_rgba(0,0,0,0.25)] transition-all hover:-translate-y-0.5"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>Upload Exam Marks</span>
+              </Link>
+              <Link
+                href="/faculty/circulars"
+                className="inline-flex items-center gap-2 rounded-xl bg-white/15 hover:bg-white/24 border border-white/25 text-white px-4 py-2.5 text-xs sm:text-sm font-medium shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)] transition-colors"
+              >
+                <Megaphone className="h-4 w-4" />
+                <span>Draft Circular</span>
+              </Link>
+            </>
+          }
+        />
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Link
-            href="/faculty/circulars"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-[#F3F7F7] px-3.5 py-2.5 text-xs font-semibold text-[#556666] surface-card transition"
-          >
-            <Megaphone className="h-3.5 w-3.5 text-[#016563]" />
-            <span>Draft Circular</span>
-          </Link>
-
-          <Link
-            href="/faculty/marks"
-            className="btn-3d-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            <span>Upload Exam Marks</span>
-          </Link>
-        </div>
-      </div>
-
-      {/* 4 Borderless KPI Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
-              Class Strength
-            </p>
-            <span className="h-8 w-8 rounded-xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center shrink-0">
-              <Users className="h-4 w-4" />
+        <section className="lg:col-span-4 rounded-[24px] clay-card p-4 flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#4C5D5D]">
+              Class Shortcuts
+            </h2>
+            <span className="rounded-full clay-tile px-2.5 py-0.5 text-[10.5px] font-mono font-bold text-[#016563]">
+              Class {assignedClass}
             </span>
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#101A1A] font-mono">
+
+          <div className="space-y-2.5 flex-1 flex flex-col justify-center">
+            <Link
+              href="/faculty/marks"
+              className="group w-full flex items-center justify-between gap-3 rounded-2xl clay-tile p-3 text-left"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Image
+                  src="/images/icon-3d-certificate.png"
+                  alt="Upload exam marks"
+                  width={36}
+                  height={36}
+                  className="h-9 w-9 object-contain shrink-0 drop-shadow-[0_5px_6px_rgba(1,66,65,0.16)]"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#101A1A] group-hover:text-[#016563] truncate transition-colors">
+                    Exam Marks &amp; Preview
+                  </p>
+                  <p className="text-[11px] text-[#5F7070] truncate mt-0.5">
+                    CSV or single-student entry
+                  </p>
+                </div>
+              </div>
+              <ArrowUpRight className="h-4 w-4 text-[#7C8C8C] group-hover:text-[#016563] shrink-0 transition-colors" />
+            </Link>
+
+            <Link
+              href="/faculty/circulars"
+              className="group w-full flex items-center justify-between gap-3 rounded-2xl clay-tile p-3 text-left"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Image
+                  src="/images/icon-3d-circulars.png"
+                  alt="Draft class circular"
+                  width={36}
+                  height={36}
+                  className="h-9 w-9 object-contain shrink-0 drop-shadow-[0_5px_6px_rgba(1,66,65,0.16)]"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#101A1A] group-hover:text-[#016563] truncate transition-colors">
+                    Class Notice Drafts
+                  </p>
+                  <p className="text-[11px] text-[#5F7070] truncate mt-0.5">
+                    Send for office approval
+                  </p>
+                </div>
+              </div>
+              <ArrowUpRight className="h-4 w-4 text-[#7C8C8C] group-hover:text-[#016563] shrink-0 transition-colors" />
+            </Link>
+          </div>
+        </section>
+      </div>
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 overflow-hidden min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
+              Class Strength
+            </p>
+            <Image
+              src="/images/icon-3d-students.png"
+              alt="Class strength"
+              width={42}
+              height={42}
+              className="h-10 w-10 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
+          </div>
+          <p className="mt-2 text-2xl font-extrabold text-[#101A1A] font-mono tracking-tight truncate">
             {kpis.totalStudents}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
+          <p className="text-[11px] text-[#5F7070] mt-2.5 pt-2 border-t border-[#EEF4F4] truncate">
             Assigned to Class {assignedClass}
           </p>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
-              {selectedDate} Roll Call
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 overflow-hidden min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
+              {formatShortDate(selectedDate)} Roll Call
             </p>
-            <span className="h-8 w-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <CalendarCheck className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-attendance.png"
+              alt="Roll call"
+              width={42}
+              height={42}
+              className="h-10 w-10 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#016563] font-mono truncate">
+          <p className="mt-2 text-xl sm:text-2xl font-extrabold text-[#016563] font-mono tracking-tight truncate">
             {kpis.selectedPresent}P{" "}
             <span className="text-sm font-normal text-[#A0B0B0]">/</span>{" "}
             <span className="text-rose-600">{kpis.selectedAbsent}A</span>
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            {dateMarked ? "Saved in register" : "Not saved yet"}
-          </p>
+          <div className="mt-2.5 space-y-1.5">
+            <div className="h-2 w-full rounded-full clay-inset overflow-hidden p-[1px]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#027A77] to-[#015D5B] transition-all"
+                style={{ width: `${kpis.selectedPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-1 text-[11px] text-[#5F7070]">
+              <span className="truncate">
+                {dateMarked ? "Saved in register" : "Not saved yet"}
+              </span>
+              <span className="font-mono font-semibold text-[#016563] shrink-0">
+                {kpis.selectedPct}%
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
-              Class Average
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 overflow-hidden min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
+              Term Average
             </p>
-            <span className="h-8 w-8 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-              <TrendingUp className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-certificate.png"
+              alt="Term attendance average"
+              width={42}
+              height={42}
+              className="h-10 w-10 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#101A1A] font-mono">
+          <p className="mt-2 text-2xl font-extrabold text-[#101A1A] font-mono tracking-tight truncate">
             {kpis.avgPct !== null ? `${kpis.avgPct}%` : "—"}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            Overall term presence
-          </p>
+          <div className="mt-2.5 space-y-1.5">
+            <div className="h-2 w-full rounded-full clay-inset overflow-hidden p-[1px]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-sky-600"
+                style={{ width: `${kpis.avgPct ?? 0}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#5F7070] truncate">
+              Overall term presence
+            </p>
+          </div>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab("history");
+            setTierFilter(kpis.below75Count > 0 ? "low" : "all");
+          }}
+          className="group rounded-[22px] clay-card clay-card-hover p-4 overflow-hidden min-w-0 flex flex-col justify-between text-left cursor-pointer"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
               Below 75%
             </p>
-            <span className="h-8 w-8 rounded-xl bg-[#FEF5E2] text-[#B87D14] flex items-center justify-center shrink-0">
+            <span className="h-9 w-9 rounded-xl bg-gradient-to-b from-[#FFFBF2] to-[#FDECC4] border border-white/85 shadow-[inset_0_1px_2px_rgba(255,255,255,0.9),0_4px_8px_-4px_rgba(184,125,20,0.28)] text-[#B87D14] flex items-center justify-center shrink-0">
               <AlertTriangle className="h-4 w-4" />
             </span>
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#B87D14] font-mono">
+          <p className="mt-2 text-2xl font-extrabold text-[#B87D14] font-mono tracking-tight truncate">
             {kpis.below75Count}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            Students needing attention
-          </p>
-        </div>
+          <div className="mt-2.5 pt-2 border-t border-[#EEF4F4] flex items-center justify-between gap-2 text-[11px] text-[#5F7070]">
+            <span className="truncate">
+              {kpis.below75Count > 0
+                ? "Tap to inspect list"
+                : "All students on track"}
+            </span>
+            <ArrowUpRight className="h-3.5 w-3.5 text-[#8A9C9C] group-hover:text-[#B87D14] shrink-0 transition-colors" />
+          </div>
+        </button>
       </section>
 
-      {/* Main Attendance Workspace Card */}
-      <section className="rounded-[22px] surface-card overflow-hidden">
-        {/* Top Mode Tabs + Controls Toolbar */}
+      <section className="rounded-[24px] clay-card overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-[#EEF3F3] flex flex-col lg:flex-row gap-3.5 lg:items-center lg:justify-between">
-          {/* Tab Switcher */}
-          <div className="inline-flex items-center gap-1 rounded-xl bg-[#F4F7F7] p-1 self-start">
+          <div className="inline-flex items-center gap-1 rounded-xl clay-inset p-1 self-start">
             <button
               type="button"
               onClick={() => setActiveTab("mark")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
                 activeTab === "mark"
-                  ? "bg-[#016563] text-white shadow-2xs"
+                  ? "clay-pill-brand text-white"
                   : "text-[#556666] hover:text-[#101A1A]"
               }`}
             >
@@ -347,7 +542,7 @@ export function FacultyWorkspaceClient({
               onClick={() => setActiveTab("history")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
                 activeTab === "history"
-                  ? "bg-[#016563] text-white shadow-2xs"
+                  ? "clay-pill-brand text-white"
                   : "text-[#556666] hover:text-[#101A1A]"
               }`}
             >
@@ -356,7 +551,6 @@ export function FacultyWorkspaceClient({
             </button>
           </div>
 
-          {/* Search & Contextual Filters */}
           <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center flex-1 lg:justify-end">
             <div className="relative flex-1 max-w-xs">
               <Search className="h-4 w-4 text-[#839494] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -370,7 +564,7 @@ export function FacultyWorkspaceClient({
 
             {activeTab === "mark" ? (
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#F4F7F7] px-3 py-1.5">
+                <div className="inline-flex items-center gap-1.5 rounded-xl clay-tile px-3 py-1.5">
                   <Calendar className="h-3.5 w-3.5 text-[#016563] shrink-0" />
                   <input
                     type="date"
@@ -390,7 +584,7 @@ export function FacultyWorkspaceClient({
                     type="button"
                     disabled={loadingDate || saving}
                     onClick={() => setAbsentIds(new Set())}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#F4F7F7] hover:bg-[#E7EFEF] px-3 py-2 text-xs font-semibold text-[#556666] transition cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl clay-tile px-3 py-2 text-xs font-semibold text-[#556666] hover:text-[#016563] cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>All Present</span>
@@ -398,28 +592,42 @@ export function FacultyWorkspaceClient({
                 )}
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setLowOnly((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer self-start sm:self-auto ${
-                  lowOnly
-                    ? "bg-[#FEF5E2] text-[#9A6700]"
-                    : "bg-[#F4F7F7] text-[#556666] hover:bg-[#E9F0F0]"
-                }`}
-              >
-                <AlertTriangle className="h-3.5 w-3.5" />
-                <span>Below 75% Only</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: "all", label: `All (${kpis.totalStudents})` },
+                    { key: "low", label: `<75% (${kpis.below75Count})` },
+                    { key: "watch", label: `75-84% (${kpis.watchCount})` },
+                    { key: "strong", label: `85%+ (${kpis.strongCount})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setTierFilter(item.key)}
+                    className={`rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                      tierFilter === item.key
+                        ? "clay-pill-brand text-white"
+                        : "clay-tile text-[#556666]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         </div>
 
-        {/* Empty Class State */}
         {students.length === 0 ? (
           <div className="px-6 py-14 text-center flex flex-col items-center gap-3">
-            <div className="h-12 w-12 rounded-2xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center">
-              <Users className="h-6 w-6" />
-            </div>
+            <Image
+              src="/images/icon-3d-students.png"
+              alt="No students"
+              width={52}
+              height={52}
+              className="h-13 w-13 object-contain opacity-90 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
             <div>
               <p className="text-sm font-bold text-[#101A1A]">
                 No students enrolled in Class {assignedClass}
@@ -431,15 +639,15 @@ export function FacultyWorkspaceClient({
             </div>
           </div>
         ) : activeTab === "mark" ? (
-          /* TAB 1: MANUAL ROLL CALL BY TAPPING NAMES */
           <div className="p-4 sm:p-6 space-y-5">
-            {/* Helper Status Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F4F8F8] px-4 py-3 text-xs">
-              <div className="flex items-center gap-2 text-[#3E4E4E]">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl clay-inset px-4 py-3 text-xs">
+              <div className="flex items-center gap-2 text-[#3E4E4E] min-w-0">
                 {loadingDate ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin text-[#016563]" />
-                    <span>Loading attendance for {selectedDate}...</span>
+                    <Loader2 className="h-4 w-4 animate-spin text-[#016563] shrink-0" />
+                    <span>
+                      Loading attendance for {formatShortDate(selectedDate)}...
+                    </span>
                   </>
                 ) : dateMarked ? (
                   <>
@@ -449,7 +657,7 @@ export function FacultyWorkspaceClient({
                       <strong className="font-mono text-[#101A1A]">
                         {selectedDate}
                       </strong>{" "}
-                      is already saved. Tap any name to adjust and update.
+                      is saved. Tap any student card to toggle Present / Absent.
                     </span>
                   </>
                 ) : (
@@ -457,24 +665,22 @@ export function FacultyWorkspaceClient({
                     <CalendarCheck className="h-4 w-4 text-[#016563] shrink-0" />
                     <span>
                       All students start as <strong>Present</strong>. Tap only
-                      the absent students, then click{" "}
-                      <strong>Save Attendance</strong>.
+                      absent students, then save roll call.
                     </span>
                   </>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 font-mono font-bold">
-                <span className="rounded-lg bg-[#E7F3F2] px-2.5 py-1 text-[#016563]">
-                  {kpis.selectedPresent} Present
+              <div className="flex items-center gap-1.5 font-mono font-bold shrink-0">
+                <span className="rounded-lg bg-white px-2.5 py-1 text-[#016563] shadow-2xs">
+                  {kpis.selectedPresent} P
                 </span>
-                <span className="rounded-lg bg-rose-50 px-2.5 py-1 text-rose-700">
-                  {kpis.selectedAbsent} Absent
+                <span className="rounded-lg bg-rose-50 px-2.5 py-1 text-rose-700 ring-1 ring-rose-200/80">
+                  {kpis.selectedAbsent} A
                 </span>
               </div>
             </div>
 
-            {/* Interactive Student Tap Grid */}
             {filteredStudents.length === 0 ? (
               <p className="py-10 text-center text-xs text-[#7C8C8C]">
                 No students match &ldquo;{search}&rdquo;.
@@ -498,16 +704,16 @@ export function FacultyWorkspaceClient({
                       onClick={() => toggleAbsent(student.id)}
                       className={`group flex items-center justify-between gap-3 rounded-2xl p-3.5 text-left transition-all cursor-pointer disabled:opacity-60 ${
                         isAbsent
-                          ? "bg-rose-50 ring-2 ring-rose-300 text-rose-950"
-                          : "bg-[#F6F9F9] hover:bg-[#ECF4F4] text-[#101A1A]"
+                          ? "bg-gradient-to-b from-[#FFF5F5] to-[#FFE8E8] ring-2 ring-rose-300 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.85),0_6px_14px_-6px_rgba(225,29,72,0.22)] text-rose-950"
+                          : "clay-tile text-[#101A1A]"
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span
                           className={`h-9 w-9 rounded-full text-xs font-bold flex items-center justify-center shrink-0 transition-colors ${
                             isAbsent
-                              ? "bg-rose-600 text-white"
-                              : "bg-[#E7F3F2] text-[#016563]"
+                              ? "bg-rose-600 text-white shadow-xs"
+                              : "bg-white text-[#016563] shadow-[inset_0_-1.5px_3px_rgba(1,66,65,0.08),0_3px_6px_-2px_rgba(1,66,65,0.12)]"
                           }`}
                         >
                           {getInitials(student.name)}
@@ -529,7 +735,7 @@ export function FacultyWorkspaceClient({
                       <span
                         className={`shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-bold tracking-wide transition-colors ${
                           isAbsent
-                            ? "bg-rose-600 text-white"
+                            ? "bg-rose-600 text-white shadow-xs"
                             : "bg-white text-[#016563] shadow-2xs"
                         }`}
                       >
@@ -541,12 +747,18 @@ export function FacultyWorkspaceClient({
               </div>
             )}
 
-            {/* Save Roll Call Footer */}
             <div className="pt-4 border-t border-[#EEF3F3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[#556666]">
-                Syncs directly to Class {assignedClass} records, Report Cards
-                &amp; Principal analytics.
-              </p>
+              <div className="flex items-center gap-2 text-xs text-[#556666]">
+                {hasUnsavedChanges && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF5E2] border border-[#F4DFAA] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A6700]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#D99B26]" />
+                    Unsaved changes
+                  </span>
+                )}
+                <span>
+                  Syncs directly to Report Cards &amp; Principal analytics.
+                </span>
+              </div>
 
               <button
                 type="button"
@@ -564,8 +776,8 @@ export function FacultyWorkspaceClient({
                     <Save className="h-4 w-4" />
                     <span>
                       {dateMarked
-                        ? `Update Attendance (${selectedDate})`
-                        : `Save Attendance (${selectedDate})`}
+                        ? `Update Attendance (${formatShortDate(selectedDate)})`
+                        : `Save Attendance (${formatShortDate(selectedDate)})`}
                     </span>
                   </>
                 )}
@@ -573,15 +785,58 @@ export function FacultyWorkspaceClient({
             </div>
           </div>
         ) : (
-          /* TAB 2: CUMULATIVE ATTENDANCE HISTORY */
           <>
+            {kpis.trackedCount > 0 && (
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#EEF3F3] bg-[#FAFDFD] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-4 text-[11px] font-medium text-[#556666]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#016563]" />
+                    85%+ Strong ({kpis.strongCount})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-sky-500" />
+                    75–84% Watch ({kpis.watchCount})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#EAB54F]" />
+                    &lt;75% Low ({kpis.below75Count})
+                  </span>
+                </div>
+                <div className="h-2.5 w-full sm:w-56 rounded-full clay-inset overflow-hidden flex p-[1px] gap-0.5 shrink-0">
+                  {kpis.strongCount > 0 && (
+                    <div
+                      className="h-full rounded-full bg-[#016563]"
+                      style={{
+                        width: `${(kpis.strongCount / kpis.trackedCount) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {kpis.watchCount > 0 && (
+                    <div
+                      className="h-full rounded-full bg-sky-500"
+                      style={{
+                        width: `${(kpis.watchCount / kpis.trackedCount) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {kpis.below75Count > 0 && (
+                    <div
+                      className="h-full rounded-full bg-[#EAB54F]"
+                      style={{
+                        width: `${(kpis.below75Count / kpis.trackedCount) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
             {filteredStudents.length === 0 ? (
               <div className="px-6 py-12 text-center text-xs text-[#7C8C8C]">
                 No students match your current filter.
               </div>
             ) : (
               <>
-                {/* Desktop Table */}
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <thead className="bg-[#F6F9F9] text-[11px] font-semibold uppercase tracking-wider text-[#647474]">
@@ -610,14 +865,14 @@ export function FacultyWorkspaceClient({
                         return (
                           <tr
                             key={s.id}
-                            className="hover:bg-[#F7FAFA] transition-colors"
+                            className="hover:bg-[#F7FBFB] transition-colors"
                           >
                             <td className="px-5 py-3.5 font-mono text-xs font-semibold text-[#556666]">
                               #{s.roll_no}
                             </td>
                             <td className="px-5 py-3.5">
                               <div className="flex items-center gap-3">
-                                <span className="h-8 w-8 rounded-full bg-[#E7F3F2] text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
+                                <span className="h-8 w-8 rounded-full clay-tile text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
                                   {getInitials(s.name)}
                                 </span>
                                 <span className="font-semibold text-[#101A1A]">
@@ -646,10 +901,12 @@ export function FacultyWorkspaceClient({
                                   >
                                     {pct}%
                                   </span>
-                                  <div className="mt-1 h-1.5 w-16 rounded-full bg-[#E7EEEE] overflow-hidden">
+                                  <div className="mt-1 h-2 w-18 rounded-full clay-inset overflow-hidden p-[1px]">
                                     <div
                                       className={`h-full rounded-full ${
-                                        isLow ? "bg-[#EAB54F]" : "bg-[#016563]"
+                                        isLow
+                                          ? "bg-gradient-to-r from-[#F0C15E] to-[#D99B26]"
+                                          : "bg-gradient-to-r from-[#027A77] to-[#015D5B]"
                                       }`}
                                       style={{
                                         width: `${Math.min(100, pct)}%`,
@@ -673,7 +930,7 @@ export function FacultyWorkspaceClient({
                                   {st.lastStatus === "P" ? "Present" : "Absent"}{" "}
                                   ·{" "}
                                   <span className="font-mono ml-1">
-                                    {st.lastDate}
+                                    {formatShortDate(st.lastDate)}
                                   </span>
                                 </span>
                               ) : (
@@ -689,7 +946,6 @@ export function FacultyWorkspaceClient({
                   </table>
                 </div>
 
-                {/* Mobile Cards */}
                 <div className="md:hidden divide-y divide-[#EEF3F3]">
                   {filteredStudents.map((s) => {
                     const st = stats[s.id];
@@ -706,7 +962,7 @@ export function FacultyWorkspaceClient({
                       <div key={s.id} className="p-4 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-3 min-w-0">
-                            <span className="h-9 w-9 rounded-full bg-[#E7F3F2] text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
+                            <span className="h-9 w-9 rounded-full clay-tile text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
                               {getInitials(s.name)}
                             </span>
                             <div className="min-w-0">
@@ -750,7 +1006,7 @@ export function FacultyWorkspaceClient({
                               }`}
                             >
                               {st.lastStatus === "P" ? "Present" : "Absent"} (
-                              {st.lastDate})
+                              {formatShortDate(st.lastDate)})
                             </span>
                           ) : (
                             <span className="text-[#839494]">

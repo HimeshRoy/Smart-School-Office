@@ -1,10 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Image from "next/image";
 import {
   AlertTriangle,
   Ban,
+  Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
   FileCheck2,
@@ -13,7 +17,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -53,6 +56,8 @@ export interface TcStudentOption {
   pending_fee: number;
   has_active_tc: boolean;
 }
+
+const PAGE_SIZE = 25;
 
 const PROMOTION_PRESETS = [
   "Promoted to next class",
@@ -105,14 +110,17 @@ export function TransferCertificatesManager({
   const [students, setStudents] = useState<TcStudentOption[]>(initialStudents);
 
   const [search, setSearch] = useState("");
+  const [classFilter, setClassFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<
     "ALL" | "Issued" | "Revoked"
   >("ALL");
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
 
-  // Centered Modal 1: Issue New TC
   const [issueOpen, setIssueOpen] = useState(false);
   const [issuing, setIssuing] = useState(false);
+  const [pickerClassFilter, setPickerClassFilter] = useState("ALL");
+  const [pickerSearch, setPickerSearch] = useState("");
   const [form, setForm] = useState({
     student_id: "",
     admission_no: "",
@@ -126,9 +134,17 @@ export function TransferCertificatesManager({
     send_whatsapp: true,
   });
 
-  // Centered Modal 2: TC Detail & Audit Modal
   const [detailTarget, setDetailTarget] =
     useState<TransferCertificateRow | null>(null);
+
+  function setRowBusy(id: string, busy: boolean) {
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -141,10 +157,59 @@ export function TransferCertificatesManager({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const registerClasses = useMemo(
+    () =>
+      Array.from(new Set(certificates.map((c) => c.class_section))).sort(
+        (a, b) => a.localeCompare(b, undefined, { numeric: true }),
+      ),
+    [certificates],
+  );
+
   const eligibleStudents = useMemo(
-    () => students.filter((s) => !s.has_active_tc),
+    () =>
+      students
+        .filter((s) => !s.has_active_tc)
+        .sort((a, b) => {
+          const clsCmp = a.class_section.localeCompare(
+            b.class_section,
+            undefined,
+            { numeric: true },
+          );
+          if (clsCmp !== 0) return clsCmp;
+          return a.roll_no.localeCompare(b.roll_no, undefined, {
+            numeric: true,
+          });
+        }),
     [students],
   );
+
+  const eligibleClasses = useMemo(
+    () =>
+      Array.from(new Set(eligibleStudents.map((s) => s.class_section))).sort(
+        (a, b) => a.localeCompare(b, undefined, { numeric: true }),
+      ),
+    [eligibleStudents],
+  );
+
+  const filteredEligibleStudents = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return eligibleStudents.filter((s) => {
+      if (
+        pickerClassFilter !== "ALL" &&
+        s.class_section !== pickerClassFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.roll_no.toLowerCase().includes(q) ||
+        s.class_section.toLowerCase().includes(q) ||
+        (s.admission_no || "").toLowerCase().includes(q) ||
+        s.parent_name.toLowerCase().includes(q)
+      );
+    });
+  }, [eligibleStudents, pickerClassFilter, pickerSearch]);
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === form.student_id) ?? null,
@@ -156,12 +221,18 @@ export function TransferCertificatesManager({
     const revoked = certificates.filter((c) => c.status === "Revoked");
     const duesCleared = active.filter((c) => c.fee_dues_cleared).length;
     const waSent = active.filter((c) => c.wa_sent).length;
+    const duesPct =
+      active.length > 0 ? Math.round((duesCleared / active.length) * 100) : 0;
+    const waPct =
+      active.length > 0 ? Math.round((waSent / active.length) * 100) : 0;
     return {
       total: certificates.length,
       activeCount: active.length,
       revokedCount: revoked.length,
       duesCleared,
+      duesPct,
       waSent,
+      waPct,
     };
   }, [certificates]);
 
@@ -169,6 +240,8 @@ export function TransferCertificatesManager({
     const q = search.trim().toLowerCase();
     return certificates.filter((c) => {
       if (statusFilter !== "ALL" && c.status !== statusFilter) return false;
+      if (classFilter !== "ALL" && c.class_section !== classFilter)
+        return false;
       if (!q) return true;
       return (
         c.tc_number.toLowerCase().includes(q) ||
@@ -178,27 +251,51 @@ export function TransferCertificatesManager({
         c.reason_for_leaving.toLowerCase().includes(q)
       );
     });
-  }, [certificates, search, statusFilter]);
+  }, [certificates, search, classFilter, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginated = useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage],
+  );
+  const rangeStart = filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const rangeEnd = Math.min(safePage * PAGE_SIZE, filtered.length);
 
   async function refreshData() {
-    const res = await fetch("/api/principal/tc");
-    const data = await res.json();
-    if (res.ok) {
-      const nextCerts: TransferCertificateRow[] = data.certificates ?? [];
-      setCertificates(nextCerts);
-      setStudents(data.students ?? []);
-      setDetailTarget((prev) =>
-        prev ? (nextCerts.find((c) => c.id === prev.id) ?? null) : null,
-      );
+    try {
+      const res = await fetch("/api/principal/tc");
+      const data = await res.json();
+      if (res.ok) {
+        const nextCerts: TransferCertificateRow[] = data.certificates ?? [];
+        setCertificates(nextCerts);
+        setStudents(data.students ?? []);
+        setDetailTarget((prev) =>
+          prev ? (nextCerts.find((c) => c.id === prev.id) ?? null) : null,
+        );
+      }
+    } catch {
+      // Background sync failure is non-blocking
     }
   }
 
+  function selectStudentForTc(picked: TcStudentOption | null) {
+    setForm((prev) => ({
+      ...prev,
+      student_id: picked?.id || "",
+      admission_no: picked?.admission_no || "",
+      date_of_birth: picked?.date_of_birth || "",
+      override_pending_dues: false,
+    }));
+  }
+
   function openIssueModal() {
-    const firstEligible = eligibleStudents[0] ?? null;
+    setPickerClassFilter("ALL");
+    setPickerSearch("");
     setForm({
-      student_id: firstEligible?.id || "",
-      admission_no: firstEligible?.admission_no || "",
-      date_of_birth: firstEligible?.date_of_birth || "",
+      student_id: "",
+      admission_no: "",
+      date_of_birth: "",
       date_of_leaving: toLocalIsoDate(new Date()),
       promotion_status: PROMOTION_PRESETS[0],
       conduct: "Good",
@@ -213,7 +310,7 @@ export function TransferCertificatesManager({
   async function handleIssueTc(e: React.FormEvent) {
     e.preventDefault();
     if (!form.student_id) {
-      toast.error("Please select a student.");
+      toast.error("Please select a student first.");
       return;
     }
 
@@ -258,8 +355,18 @@ export function TransferCertificatesManager({
         return;
       }
 
-      await refreshData();
+      if (data.certificate) {
+        const created = data.certificate as TransferCertificateRow;
+        setCertificates((prev) => [created, ...prev]);
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === form.student_id ? { ...s, has_active_tc: true } : s,
+          ),
+        );
+      }
+
       setIssueOpen(false);
+      setPage(1);
       toast.success(
         `Issued ${data.certificate.tc_number} for ${data.certificate.student_name}.${
           data.certificate.wa_sent
@@ -268,6 +375,7 @@ export function TransferCertificatesManager({
         }`,
         { id: toastId },
       );
+      void refreshData();
     } catch {
       toast.error("Network error issuing Transfer Certificate.", {
         id: toastId,
@@ -278,7 +386,8 @@ export function TransferCertificatesManager({
   }
 
   async function handleSendWhatsApp(tc: TransferCertificateRow) {
-    setBusyId(tc.id);
+    if (busyIds.has(tc.id)) return;
+    setRowBusy(tc.id, true);
     const toastId = toast.loading(
       `Sending ${tc.tc_number} PDF to +${tc.parent_whatsapp}...`,
     );
@@ -295,25 +404,49 @@ export function TransferCertificatesManager({
         return;
       }
 
-      await refreshData();
+      setCertificates((prev) =>
+        prev.map((row) => (row.id === tc.id ? { ...row, wa_sent: true } : row)),
+      );
+      setDetailTarget((prev) =>
+        prev && prev.id === tc.id ? { ...prev, wa_sent: true } : prev,
+      );
       toast.success(`Sent ${tc.tc_number} PDF to ${tc.parent_name}.`, {
         id: toastId,
       });
     } catch {
       toast.error("Network error sending TC on WhatsApp.", { id: toastId });
     } finally {
-      setBusyId(null);
+      setRowBusy(tc.id, false);
     }
   }
 
   async function handleToggleStatus(tc: TransferCertificateRow) {
-    const nextStatus = tc.status === "Issued" ? "Revoked" : "Issued";
-    setBusyId(tc.id);
-    const toastId = toast.loading(
-      nextStatus === "Revoked"
-        ? `Revoking ${tc.tc_number}...`
-        : `Reinstating ${tc.tc_number}...`,
+    if (busyIds.has(tc.id)) return;
+    const nextStatus: "Issued" | "Revoked" =
+      tc.status === "Issued" ? "Revoked" : "Issued";
+
+    const prevCertificates = certificates;
+    const prevStudents = students;
+    const prevDetail = detailTarget;
+
+    setRowBusy(tc.id, true);
+    setCertificates((prev) =>
+      prev.map((row) =>
+        row.id === tc.id ? { ...row, status: nextStatus } : row,
+      ),
     );
+    setDetailTarget((prev) =>
+      prev && prev.id === tc.id ? { ...prev, status: nextStatus } : prev,
+    );
+    if (tc.student_id) {
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === tc.student_id
+            ? { ...s, has_active_tc: nextStatus === "Issued" }
+            : s,
+        ),
+      );
+    }
 
     try {
       const res = await fetch(`/api/principal/tc/${tc.id}`, {
@@ -323,38 +456,50 @@ export function TransferCertificatesManager({
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error || "Could not update TC status.", {
-          id: toastId,
-        });
+        setCertificates(prevCertificates);
+        setStudents(prevStudents);
+        setDetailTarget(prevDetail);
+        toast.error(data.error || "Could not update TC status.");
         return;
       }
 
-      await refreshData();
       toast.success(
         nextStatus === "Revoked"
           ? `${tc.tc_number} marked Revoked / Cancelled.`
           : `${tc.tc_number} reinstated as Issued.`,
-        { id: toastId },
       );
     } catch {
-      toast.error("Network error updating TC status.", { id: toastId });
+      setCertificates(prevCertificates);
+      setStudents(prevStudents);
+      setDetailTarget(prevDetail);
+      toast.error("Network error updating TC status.");
     } finally {
-      setBusyId(null);
+      setRowBusy(tc.id, false);
     }
   }
 
   return (
     <div className="space-y-5 min-w-0">
-      {/* Header & Action */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
-        <div className="min-w-0">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#101A1A]">
-            Transfer Certificates (TC)
-          </h2>
-          <p className="text-xs sm:text-sm text-[#556666] mt-0.5">
-            AY {academicSession} · Automatic fee-dues verification, sequential
-            TC numbering, branded A4 PDFs &amp; WhatsApp dispatch.
-          </p>
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="hidden sm:flex h-12 w-12 rounded-2xl clay-card items-center justify-center shrink-0">
+            <Image
+              src="/images/icon-3d-certificate.png"
+              alt="Transfer certificates"
+              width={38}
+              height={38}
+              className="h-9 w-9 object-contain drop-shadow-[0_5px_6px_rgba(1,66,65,0.16)]"
+            />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#101A1A] truncate">
+              Transfer Certificates (TC)
+            </h2>
+            <p className="text-xs sm:text-sm text-[#556666] mt-0.5">
+              AY {academicSession} · Automatic fee-dues verification, sequential
+              TC numbering, branded A4 PDFs &amp; WhatsApp dispatch.
+            </p>
+          </div>
         </div>
 
         <button
@@ -367,124 +512,183 @@ export function TransferCertificatesManager({
         </button>
       </div>
 
-      {/* 4 Borderless KPI Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
               Active TCs Issued
             </p>
-            <span className="h-8 w-8 rounded-xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center shrink-0">
-              <FileCheck2 className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-certificate.png"
+              alt="Active TCs"
+              width={40}
+              height={40}
+              className="h-9 w-9 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#016563] font-mono">
+          <p className="mt-2 text-2xl font-extrabold text-[#016563] font-mono tracking-tight">
             {stats.activeCount}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            {stats.revokedCount} revoked
+          <p className="text-[11px] text-[#5F7070] mt-2 pt-2 border-t border-[#EEF4F4] truncate">
+            {stats.revokedCount} revoked · {eligibleStudents.length} eligible
           </p>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
               No-Dues Verified
             </p>
-            <span className="h-8 w-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <ShieldCheck className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-fees.png"
+              alt="No dues verified"
+              width={40}
+              height={40}
+              className="h-9 w-9 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#101A1A] font-mono">
+          <p className="mt-2 text-2xl font-extrabold text-[#101A1A] font-mono tracking-tight">
             {stats.duesCleared}
             <span className="text-sm font-normal text-[#94A3A3]">
               /{stats.activeCount}
             </span>
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            Cleared fee ledger at issue
-          </p>
+          <div className="mt-2 space-y-1.5">
+            <div className="h-2 w-full rounded-full clay-inset overflow-hidden p-[1px]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#027A77] to-[#015D5B]"
+                style={{ width: `${stats.duesPct}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#5F7070] truncate">
+              Cleared fee ledger at issue
+            </p>
+          </div>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
-              WhatsApp Delivered
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
+              WhatsApp Sent
             </p>
-            <span className="h-8 w-8 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-              <Send className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-circulars.png"
+              alt="WhatsApp delivered"
+              width={40}
+              height={40}
+              className="h-9 w-9 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-2xl font-bold text-[#101A1A] font-mono">
+          <p className="mt-2 text-2xl font-extrabold text-[#101A1A] font-mono tracking-tight">
             {stats.waSent}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
-            Official PDF sent to parents
-          </p>
+          <div className="mt-2 space-y-1.5">
+            <div className="h-2 w-full rounded-full clay-inset overflow-hidden p-[1px]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-sky-600"
+                style={{ width: `${stats.waPct}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#5F7070] truncate">
+              Official PDF sent to parents
+            </p>
+          </div>
         </div>
 
-        <div className="rounded-[20px] surface-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-[#7C8C8C] truncate">
+        <div className="rounded-[22px] clay-card clay-card-hover p-4 min-w-0 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647474] truncate">
               Active Session
             </p>
-            <span className="h-8 w-8 rounded-xl bg-[#FEF5E2] text-[#B87D14] flex items-center justify-center shrink-0">
-              <CheckCircle2 className="h-4 w-4" />
-            </span>
+            <Image
+              src="/images/icon-3d-students.png"
+              alt="Academic session"
+              width={40}
+              height={40}
+              className="h-9 w-9 object-contain shrink-0 -mt-1 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold text-[#101A1A] font-mono truncate">
+          <p className="mt-2 text-lg sm:text-xl font-extrabold text-[#101A1A] font-mono truncate">
             AY {academicSession}
           </p>
-          <p className="text-[11px] text-[#7C8C8C] mt-0.5 truncate">
+          <p className="text-[11px] text-[#5F7070] mt-2 pt-2 border-t border-[#EEF4F4] truncate">
             Printed on certificate header
           </p>
         </div>
       </section>
 
-      {/* Main TC Register Card */}
-      <section className="rounded-[22px] surface-card overflow-hidden">
-        {/* Search & Status Tabs Toolbar */}
-        <div className="p-4 sm:p-5 border-b border-[#EEF3F3] flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+      <section className="rounded-[24px] clay-card overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-[#EEF3F3] flex flex-col lg:flex-row gap-3 lg:items-center lg:justify-between">
           <div className="relative flex-1 max-w-md">
             <Search className="h-4 w-4 text-[#839494] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               placeholder="Search TC no, student, class, or parent..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
               className="w-full rounded-xl bg-[#F4F7F7] focus:bg-white border border-transparent focus:border-[#016563] pl-10 pr-4 py-2.5 text-sm text-[#101A1A] placeholder:text-[#839494] focus:outline-none focus:ring-3 focus:ring-[#016563]/12 transition"
             />
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-xl bg-[#F4F7F7] p-1 self-start md:self-auto">
-            {(
-              [
-                { id: "ALL", label: `All (${certificates.length})` },
-                { id: "Issued", label: `Issued (${stats.activeCount})` },
-                { id: "Revoked", label: `Revoked (${stats.revokedCount})` },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  statusFilter === tab.id
-                    ? "bg-[#016563] text-white shadow-2xs"
-                    : "text-[#556666] hover:text-[#101A1A]"
-                }`}
+          <div className="flex flex-wrap items-center gap-2">
+            {registerClasses.length > 0 && (
+              <select
+                value={classFilter}
+                onChange={(e) => {
+                  setClassFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter TCs by class"
+                className="rounded-xl clay-tile px-3 py-2 text-xs font-semibold text-[#101A1A] focus:outline-none cursor-pointer"
               >
-                {tab.label}
-              </button>
-            ))}
+                <option value="ALL">All Classes</option>
+                {registerClasses.map((c) => (
+                  <option key={c} value={c}>
+                    Class {c}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="inline-flex items-center gap-1 rounded-xl clay-inset p-1 self-start md:self-auto">
+              {(
+                [
+                  { id: "ALL", label: `All (${certificates.length})` },
+                  { id: "Issued", label: `Issued (${stats.activeCount})` },
+                  { id: "Revoked", label: `Revoked (${stats.revokedCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(tab.id);
+                    setPage(1);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    statusFilter === tab.id
+                      ? "clay-pill-brand text-white"
+                      : "text-[#556666] hover:text-[#101A1A]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Empty State */}
         {filtered.length === 0 ? (
           <div className="px-6 py-14 text-center flex flex-col items-center gap-3">
-            <div className="h-12 w-12 rounded-2xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center">
-              <FileCheck2 className="h-6 w-6" />
-            </div>
+            <Image
+              src="/images/icon-3d-certificate.png"
+              alt="No transfer certificates"
+              width={52}
+              height={52}
+              className="h-13 w-13 object-contain opacity-90 drop-shadow-[0_6px_8px_rgba(1,66,65,0.16)]"
+            />
             <div>
               <p className="text-sm font-bold text-[#101A1A]">
                 {certificates.length === 0
@@ -494,7 +698,7 @@ export function TransferCertificatesManager({
               <p className="text-xs text-[#647474] mt-1 max-w-sm">
                 {certificates.length === 0
                   ? "Issue an official TC for a departing student with automatic fee clearance verification and instant PDF download."
-                  : "Try clearing your search query or switching tabs."}
+                  : "Try clearing your search query, class filter, or status tab."}
               </p>
             </div>
             {certificates.length === 0 && (
@@ -510,7 +714,6 @@ export function TransferCertificatesManager({
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
             <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-[#F6F9F9] text-[11px] font-semibold uppercase tracking-wider text-[#647474]">
@@ -524,14 +727,14 @@ export function TransferCertificatesManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF3F3]">
-                  {filtered.map((tc) => {
-                    const isBusy = busyId === tc.id;
+                  {paginated.map((tc) => {
+                    const isBusy = busyIds.has(tc.id);
                     const isRevoked = tc.status === "Revoked";
 
                     return (
                       <tr
                         key={tc.id}
-                        className="hover:bg-[#F7FAFA] transition-colors"
+                        className="hover:bg-[#F7FBFB] transition-colors"
                       >
                         <td className="px-5 py-3.5">
                           <span className="font-mono text-xs font-bold text-[#016563] bg-[#E7F3F2] px-2.5 py-1 rounded-lg">
@@ -541,7 +744,7 @@ export function TransferCertificatesManager({
 
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-3">
-                            <span className="h-8 w-8 rounded-full bg-[#E7F3F2] text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
+                            <span className="h-8 w-8 rounded-full clay-tile text-[#016563] text-xs font-bold flex items-center justify-center shrink-0">
                               {getInitials(tc.student_name)}
                             </span>
                             <div className="min-w-0">
@@ -555,7 +758,6 @@ export function TransferCertificatesManager({
                             </div>
                           </div>
                         </td>
-
 
                         <td className="px-4 py-3.5">
                           <p className="font-mono text-xs font-semibold text-[#101A1A]">
@@ -606,7 +808,7 @@ export function TransferCertificatesManager({
                           <div className="flex items-center justify-end gap-1.5">
                             <a
                               href={`/api/principal/tc/${tc.id}/pdf`}
-                              className="inline-flex items-center gap-1 rounded-xl bg-[#E7F3F2] hover:bg-[#D8ECEB] px-3 py-1.5 text-xs font-semibold text-[#016563] transition"
+                              className="inline-flex items-center gap-1 rounded-xl clay-tile px-3 py-1.5 text-xs font-semibold text-[#016563]"
                             >
                               <Download className="h-3.5 w-3.5" />
                               PDF
@@ -618,7 +820,7 @@ export function TransferCertificatesManager({
                                 disabled={isBusy}
                                 onClick={() => handleSendWhatsApp(tc)}
                                 title="Send TC PDF on WhatsApp"
-                                className="inline-flex items-center gap-1 rounded-xl bg-[#F3F7F7] hover:bg-[#E7F3F2] px-2.5 py-1.5 text-xs font-semibold text-[#3E4E4E] hover:text-[#016563] transition cursor-pointer disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-xl clay-tile px-2.5 py-1.5 text-xs font-semibold text-[#3E4E4E] hover:text-[#016563] cursor-pointer disabled:opacity-50"
                               >
                                 {isBusy ? (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -633,7 +835,7 @@ export function TransferCertificatesManager({
                               type="button"
                               onClick={() => setDetailTarget(tc)}
                               title="View full certificate details"
-                              className="inline-flex items-center justify-center rounded-xl bg-[#F3F7F7] hover:bg-[#E5EEEE] p-2 text-[#556666] hover:text-[#101A1A] transition cursor-pointer"
+                              className="inline-flex items-center justify-center rounded-xl clay-tile p-2 text-[#556666] hover:text-[#016563] cursor-pointer"
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
@@ -646,10 +848,9 @@ export function TransferCertificatesManager({
               </table>
             </div>
 
-            {/* Mobile & Tablet Cards */}
             <div className="lg:hidden divide-y divide-[#EEF3F3]">
-              {filtered.map((tc) => {
-                const isBusy = busyId === tc.id;
+              {paginated.map((tc) => {
+                const isBusy = busyIds.has(tc.id);
                 const isRevoked = tc.status === "Revoked";
 
                 return (
@@ -699,7 +900,7 @@ export function TransferCertificatesManager({
                     <div className="flex items-center justify-end gap-2 pt-1">
                       <a
                         href={`/api/principal/tc/${tc.id}/pdf`}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#E7F3F2] px-3 py-1.5 text-xs font-semibold text-[#016563]"
+                        className="inline-flex items-center gap-1 rounded-xl clay-tile px-3 py-1.5 text-xs font-semibold text-[#016563]"
                       >
                         <Download className="h-3.5 w-3.5" />
                         PDF
@@ -709,16 +910,20 @@ export function TransferCertificatesManager({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleSendWhatsApp(tc)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#F3F7F7] px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-xl clay-tile px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer disabled:opacity-50"
                         >
-                          <Send className="h-3.5 w-3.5" />
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
                           WhatsApp
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setDetailTarget(tc)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#F3F7F7] px-3 py-1.5 text-xs font-semibold text-[#556666] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-xl clay-tile px-3 py-1.5 text-xs font-semibold text-[#556666] cursor-pointer"
                       >
                         <Eye className="h-3.5 w-3.5" />
                         Details
@@ -728,26 +933,63 @@ export function TransferCertificatesManager({
                 );
               })}
             </div>
+
+            {filtered.length > PAGE_SIZE && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-t border-[#EEF3F3] bg-[#FAFDFD]">
+                <p className="text-xs text-[#556666] tabular-nums">
+                  Showing{" "}
+                  <strong className="text-[#101A1A]">{rangeStart}</strong>–
+                  <strong className="text-[#101A1A]">{rangeEnd}</strong> of{" "}
+                  <strong className="text-[#101A1A]">{filtered.length}</strong>{" "}
+                  certificates
+                </p>
+
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage(safePage - 1)}
+                    className="inline-flex items-center gap-1 rounded-xl clay-tile disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+
+                  <span className="px-2.5 text-xs font-mono font-semibold text-[#101A1A] tabular-nums">
+                    {safePage} / {totalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage(safePage + 1)}
+                    className="inline-flex items-center gap-1 rounded-xl clay-tile disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-[#3E4E4E] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>
 
-      {/* CENTERED MODAL 1: Issue New Transfer Certificate */}
       {issueOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="issue-tc-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50"
           onClick={() => setIssueOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[600px] max-h-[90vh] flex flex-col rounded-[26px] bg-white border border-[#DCE4E4] card-3d overflow-hidden"
+            className="w-full max-w-[620px] max-h-[90vh] flex flex-col rounded-[26px] bg-white border border-[#DCE4E4] card-3d overflow-hidden"
           >
             <div className="px-6 py-5 border-b border-[#EDF2F2] bg-[#FAFDFD] flex items-center justify-between gap-4">
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="h-10 w-10 rounded-2xl bg-[#E7F3F2] text-[#016563] flex items-center justify-center shrink-0">
+                <div className="h-10 w-10 rounded-2xl clay-tile text-[#016563] flex items-center justify-center shrink-0">
                   <FileCheck2 className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
@@ -767,7 +1009,7 @@ export function TransferCertificatesManager({
                 type="button"
                 onClick={() => setIssueOpen(false)}
                 aria-label="Close modal"
-                className="h-9 w-9 rounded-full bg-[#F2F6F6] hover:bg-[#E5EEEE] text-[#556666] flex items-center justify-center shrink-0 cursor-pointer"
+                className="h-9 w-9 rounded-full clay-tile text-[#556666] flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -775,46 +1017,174 @@ export function TransferCertificatesManager({
 
             <form onSubmit={handleIssueTc} className="flex flex-col min-h-0">
               <div className="p-6 space-y-4 overflow-y-auto">
-                {/* Student Selector */}
-                <div>
-                  <label className="block text-xs font-semibold text-[#3E4E4E] mb-1.5">
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold text-[#3E4E4E]">
                     Select Student <span className="text-rose-500">*</span>
                   </label>
-                  <select
-                    required
-                    value={form.student_id}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      const picked = students.find((s) => s.id === nextId);
-                      setForm({
-                        ...form,
-                        student_id: nextId,
-                        admission_no: picked?.admission_no || "",
-                        date_of_birth: picked?.date_of_birth || "",
-                        override_pending_dues: false,
-                      });
-                    }}
-                    className="w-full rounded-xl border border-[#CBD6D6] bg-white px-3.5 py-2.5 text-sm font-medium text-[#101A1A] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14"
-                  >
-                    {eligibleStudents.length === 0 ? (
-                      <option value="">
-                        No eligible students without an active TC
-                      </option>
-                    ) : (
-                      eligibleStudents.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.admission_no ? `${s.admission_no} · ` : ""}Class{" "}
-                          {s.class_section} #{s.roll_no} — {s.name}
-                          {s.pending_fee > 0
-                            ? ` (Pending: ${formatInr(s.pending_fee)})`
-                            : " (No Dues)"}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <select
+                      value={pickerClassFilter}
+                      aria-label="Filter eligible students by class"
+                      onChange={(e) => {
+                        const nextCls = e.target.value;
+                        setPickerClassFilter(nextCls);
+                        if (
+                          nextCls !== "ALL" &&
+                          selectedStudent &&
+                          selectedStudent.class_section !== nextCls
+                        ) {
+                          selectStudentForTc(null);
+                        }
+                      }}
+                      className="sm:col-span-5 rounded-xl border border-[#CBD6D6] bg-white px-3 py-2 text-xs font-semibold text-[#101A1A] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14 cursor-pointer"
+                    >
+                      <option value="ALL">All Classes</option>
+                      {eligibleClasses.map((c) => (
+                        <option key={c} value={c}>
+                          Class {c}
                         </option>
-                      ))
-                    )}
-                  </select>
+                      ))}
+                    </select>
+
+                    <div className="relative sm:col-span-7">
+                      <Search className="h-3.5 w-3.5 text-[#839494] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={pickerSearch}
+                        onChange={(e) => setPickerSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (filteredEligibleStudents.length === 1) {
+                              selectStudentForTc(filteredEligibleStudents[0]);
+                            }
+                          }
+                        }}
+                        placeholder="Search name, roll no, or admission no..."
+                        className="w-full rounded-xl border border-[#CBD6D6] bg-white pl-8 pr-8 py-2 text-xs text-[#101A1A] placeholder:text-[#8E9E9E] focus:border-[#016563] focus:outline-none focus:ring-3 focus:ring-[#016563]/14"
+                      />
+                      {pickerSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setPickerSearch("")}
+                          aria-label="Clear student search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#839494] hover:text-[#101A1A] cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {selectedStudent && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E7F3F2] border border-[#BBDAD8] px-3 py-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="h-7 w-7 rounded-full bg-[#016563] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                          {getInitials(selectedStudent.name)}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#014645] truncate">
+                            {selectedStudent.name}
+                          </p>
+                          <p className="text-[11px] text-[#016563] font-mono truncate">
+                            Class {selectedStudent.class_section} · Roll #
+                            {selectedStudent.roll_no}
+                            {selectedStudent.admission_no
+                              ? ` · ${selectedStudent.admission_no}`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectStudentForTc(null)}
+                        aria-label="Clear selected student"
+                        className="p-1 rounded-lg text-[#016563] hover:bg-white/70 cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-[#DCE5E5] bg-[#FAFDFD] overflow-hidden">
+                    <div className="px-3 py-1.5 border-b border-[#EBF1F1] flex items-center justify-between text-[11px] text-[#647474]">
+                      <span>
+                        {filteredEligibleStudents.length} eligible student(s)
+                      </span>
+                      {filteredEligibleStudents.length > 50 && (
+                        <span className="text-[#016563] font-medium">
+                          Showing first 50
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="max-h-40 overflow-y-auto divide-y divide-[#EEF3F3]">
+                      {filteredEligibleStudents.length === 0 ? (
+                        <p className="px-3 py-5 text-center text-xs text-[#7C8C8C]">
+                          {eligibleStudents.length === 0
+                            ? "All enrolled students already have an active TC."
+                            : "No eligible students match your search."}
+                        </p>
+                      ) : (
+                        filteredEligibleStudents.slice(0, 50).map((s) => {
+                          const isSelected = s.id === form.student_id;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => selectStudentForTc(s)}
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? "bg-[#E7F3F2] text-[#014C4A]"
+                                  : "bg-white hover:bg-[#F3F8F8] text-[#101A1A]"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`h-7 w-7 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                                    isSelected
+                                      ? "bg-[#016563] text-white"
+                                      : "bg-[#EEF4F4] text-[#016563]"
+                                  }`}
+                                >
+                                  {getInitials(s.name)}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold truncate">
+                                    {s.name}
+                                  </p>
+                                  <p className="text-[11px] text-[#647474] font-mono truncate">
+                                    Class {s.class_section} · #{s.roll_no}
+                                    {s.admission_no
+                                      ? ` · ${s.admission_no}`
+                                      : ""}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {s.pending_fee === 0 ? (
+                                  <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    No Dues
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-[#FEF5E2] px-2 py-0.5 text-[10px] font-mono font-semibold text-[#9A6700]">
+                                    {formatInr(s.pending_fee)} Due
+                                  </span>
+                                )}
+                                {isSelected && (
+                                  <Check className="h-3.5 w-3.5 text-[#016563]" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
                 </div>
 
-                {/* Live Fee Dues Clearance Check */}
                 {selectedStudent && (
                   <div
                     className={`rounded-2xl p-4 space-y-3 ${
@@ -990,7 +1360,6 @@ export function TransferCertificatesManager({
                   />
                 </div>
 
-                {/* WhatsApp Delivery Toggle */}
                 <button
                   type="button"
                   role="switch"
@@ -998,7 +1367,7 @@ export function TransferCertificatesManager({
                   onClick={() =>
                     setForm({ ...form, send_whatsapp: !form.send_whatsapp })
                   }
-                  className="w-full flex items-center justify-between gap-3 rounded-2xl bg-[#F4F8F8] hover:bg-[#ECF4F4] px-4 py-3 text-left transition cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 rounded-2xl clay-tile px-4 py-3 text-left cursor-pointer"
                 >
                   <span className="flex items-center gap-3 min-w-0">
                     <span className="h-9 w-9 rounded-xl bg-white text-[#016563] flex items-center justify-center shrink-0 shadow-2xs">
@@ -1059,13 +1428,12 @@ export function TransferCertificatesManager({
         </div>
       )}
 
-      {/* CENTERED MODAL 2: Full TC Details, Download & Revoke/Reinstate */}
       {detailTarget && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="tc-detail-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#101A1A]/50"
           onClick={() => setDetailTarget(null)}
         >
           <div
@@ -1104,14 +1472,14 @@ export function TransferCertificatesManager({
                 type="button"
                 onClick={() => setDetailTarget(null)}
                 aria-label="Close modal"
-                className="h-9 w-9 rounded-full bg-[#F2F6F6] hover:bg-[#E5EEEE] text-[#556666] flex items-center justify-center shrink-0 cursor-pointer"
+                className="h-9 w-9 rounded-full clay-tile text-[#556666] flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <div className="p-6 space-y-3 overflow-y-auto text-xs sm:text-sm">
-              <div className="rounded-2xl bg-[#F6F9F9] p-4 space-y-2.5">
+              <div className="rounded-2xl clay-inset p-4 space-y-2.5">
                 {[
                   ["Admission No.", detailTarget.admission_no || "—"],
                   ["Date of Birth", detailTarget.date_of_birth || "—"],
@@ -1129,7 +1497,7 @@ export function TransferCertificatesManager({
                 ].map(([label, value]) => (
                   <div
                     key={label}
-                    className="flex items-start justify-between gap-4 border-b border-[#EAEFEF] last:border-0 pb-2 last:pb-0"
+                    className="flex items-start justify-between gap-4 border-b border-[#E3ECEC] last:border-0 pb-2 last:pb-0"
                   >
                     <span className="text-xs text-[#647474] shrink-0">
                       {label}
@@ -1145,7 +1513,7 @@ export function TransferCertificatesManager({
             <div className="px-6 py-4 border-t border-[#EDF2F2] bg-[#FAFDFD] flex flex-wrap items-center justify-between gap-2.5">
               <button
                 type="button"
-                disabled={busyId === detailTarget.id}
+                disabled={busyIds.has(detailTarget.id)}
                 onClick={() => handleToggleStatus(detailTarget)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
                   detailTarget.status === "Issued"
